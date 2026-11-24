@@ -1,5 +1,7 @@
 data:
   data_dir: ./data/videos/
+  use_cache: true  # true = read the decoded crops from cache_dir, false = read the video files
+  cache_dir: /remote/trove/imp/aglandgraf/horus/denis93/wagglenetdata_2026/crop_cache  # folder built by scripts/build_crop_cache.py, only used when use_cache is true
   annotations: ./data/annotations/fps_multires_clean.csv
   train_ratio: 0.9
   subset_size: 1.0
@@ -74,9 +76,10 @@ model:
   max_detections_per_cell: 1
   grid_size: 28
   n_classes: 1
+  gradient_checkpointing: false  # off: about 20% faster, needs more GPU memory (45 GB at batch 32)
 train:
-  batch_size: 32
-  epochs: 100
+  batch_size: 32  # with nbs 64 the code accumulates 2 steps, so the effective batch is still 64
+  epochs: 25
   lr: 0.0001
   weight_decay: 0.0005
   nbs: 64  # nominal batch size weight_decay was tuned for -- actual weight_decay gets scaled by batch_size/nbs
@@ -84,7 +87,7 @@ train:
   val_freq: 1
   use_amp: true
   warmup_epochs: 3  # fixed number of warmup epochs, regardless of total epochs
-  num_workers: 4
+  num_workers: 10  # the crop cache makes loading cheap, 10 workers give about 130 samples/s
   save_model: true
   betas:
   - 0.9  # standard AdamW default -- 0.937 was an SGD-momentum value, never tuned for Adam

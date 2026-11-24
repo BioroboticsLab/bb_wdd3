@@ -1,6 +1,8 @@
 import torch
 from torch.utils.data import Dataset
 import numpy as np
+import torchvision.transforms as T
+from PIL import Image
 from torchvision.transforms import ToTensor
 from src.data.video_loader import load_video_frames
 import os
@@ -72,7 +74,7 @@ class VideoYoloDataset(Dataset):
     """
     def __init__(self, dataframe, video_dir, transform=None, width=224, height=224, 
                  window_size=16, grid_size=25, max_detections_per_cell=1, n_classes=1,
-                 augment=None, is_training=True):
+                 augment=None, is_training=True, cache=None):
 
         self.data = dataframe
         self.video_dir = video_dir
@@ -87,8 +89,59 @@ class VideoYoloDataset(Dataset):
         self.to_tensor = ToTensor()
         self.is_training = is_training
 
+        # transform steps before and after the grayscale step. The crop cache stores the
+        # picture right after the grayscale step, so cached samples only need the rest.
+        self.cache = cache
+        self._cache_rows = None
+        self._gray_head = None      # ToPILImage, Resize, Grayscale(1 channel): used to build the cache
+        self._tail = None           # ToTensor (and Normalize): used on cached pictures
+        if transform is not None:
+            steps = list(transform.transforms)
+            gi = next((i for i, s in enumerate(steps) if isinstance(s, T.Grayscale)), None)
+            if gi is not None:
+                self._gray_head = T.Compose(steps[:gi] + [T.Grayscale(num_output_channels=1)])
+                self._tail = T.Compose(steps[gi + 1:])
+        if cache is not None:
+            if self._tail is None:
+                raise ValueError("crop cache needs a transform with a Grayscale step")
+            self._cache_rows = cache.rows_for(dataframe)     # numpy array, -1 = window not in the cache
+            n_missing = int((self._cache_rows < 0).sum())
+            print(f"Crop cache: {len(self._cache_rows) - n_missing} of {len(self._cache_rows)} windows found"
+                  + (f", {n_missing} not cached (these are read from the video)" if n_missing else ""))
+
     def __len__(self):
         return len(self.data)
+
+    def _crop_origin(self, idx, gt_x, gt_y, original_w, original_h):
+        """Top left corner of the crop. Deterministic: the same idx always gives the same crop."""
+        crop_h, crop_w = self.height, self.width
+        rng = np.random.RandomState(seed=idx)
+        margin_x = int(crop_w * 0.2)
+        margin_y = int(crop_h * 0.2)
+        max_offset_x = (crop_w // 2) - margin_x
+        max_offset_y = (crop_h // 2) - margin_y
+        offset_x = rng.randint(-max_offset_x, max_offset_x + 1)
+        offset_y = rng.randint(-max_offset_y, max_offset_y + 1)
+
+        x_min_ideal = int(gt_x - crop_w / 2) + offset_x
+        y_min_ideal = int(gt_y - crop_h / 2) + offset_y
+        x_min = max(0, min(original_w - crop_w, x_min_ideal))
+        y_min = max(0, min(original_h - crop_h, y_min_ideal))
+        return x_min, y_min
+
+    def build_cache_record(self, idx):
+        """Decode one window like __getitem__ does and return what the crop cache stores:
+        (gray clip uint8 (frames, h, w), x_min, y_min, original_h, original_w)."""
+        row = self.data.iloc[idx]
+        video_path = os.path.join(self.video_dir, row['video_name'])
+        frames = load_video_frames(video_path, row["start_frame"], row["end_frame"], use_cache=False)
+        if not frames:
+            raise ValueError(f"No frames found for video {row['video_name']}")
+        original_h, original_w = frames[0].shape[:2]
+        x_min, y_min = self._crop_origin(idx, row["x1"], row["y1"], original_w, original_h)
+        x_max, y_max = x_min + self.width, y_min + self.height
+        gray = np.stack([np.array(self._gray_head(self.to_tensor(f[y_min:y_max, x_min:x_max]))) for f in frames])
+        return gray, x_min, y_min, original_h, original_w
 
     def count_categories(self):
         """Count samples per video category."""
@@ -130,42 +183,44 @@ class VideoYoloDataset(Dataset):
         
         # Load frames
         #print('video_path:', video_path)
-        frames = load_video_frames(video_path, start_frame, end_frame, use_cache=False)
-        #print('Passes')
+        cached = None
+        if self._cache_rows is not None and self._cache_rows[idx] >= 0:
+            cached = self.cache.get(self._cache_rows[idx])      # (gray clip, record), no video decoding
+            frames = list(cached[0])
+        else:
+            frames = load_video_frames(video_path, start_frame, end_frame, use_cache=False)
         if not frames:
             raise ValueError(f"No frames found for video {video_name}")
 
         gt_x, gt_y = row["x1"], row["y1"]
         first_frame = frames[0]
         
-        if isinstance(first_frame, torch.Tensor):
+        if cached is not None:
+            original_h, original_w = int(cached[1]["oh"]), int(cached[1]["ow"])
+        elif isinstance(first_frame, torch.Tensor):
             original_h, original_w = first_frame.shape[-2:]
         else:
             original_h, original_w = first_frame.shape[:2]
 
         crop_h, crop_w = self.height, self.width
 
-        # Deterministic random crop
-        rng = np.random.RandomState(seed=idx)
-        margin_x = int(crop_w * 0.2)
-        margin_y = int(crop_h * 0.2)
-        max_offset_x = (crop_w // 2) - margin_x
-        max_offset_y = (crop_h // 2) - margin_y
-        offset_x = rng.randint(-max_offset_x, max_offset_x + 1)
-        offset_y = rng.randint(-max_offset_y, max_offset_y + 1)
+        # Deterministic random crop, see _crop_origin()
 
-        x_min_ideal = int(gt_x - crop_w / 2) + offset_x
-        y_min_ideal = int(gt_y - crop_h / 2) + offset_y
-        x_min = max(0, min(original_w - crop_w, x_min_ideal))
-        y_min = max(0, min(original_h - crop_h, y_min_ideal))
+        x_min, y_min = self._crop_origin(idx, gt_x, gt_y, original_w, original_h)
+        if cached is not None:
+            x_min, y_min = int(cached[1]["x_min"]), int(cached[1]["y_min"])
         x_max = x_min + crop_w
         y_max = y_min + crop_h
 
         # Crop and convert to tensors in one step avoids keeping np arrays
-        frames = [self.to_tensor(f[y_min:y_max, x_min:x_max]) for f in frames]
+        if cached is not None:
+            # the cache holds the picture after the grayscale step, three equal channels like the live path
+            frames = [self._tail(Image.fromarray(np.stack([g, g, g], axis=-1))) for g in cached[0]]
+        else:
+            frames = [self.to_tensor(f[y_min:y_max, x_min:x_max]) for f in frames]
         
         # Apply transform if needed
-        if self.transform:
+        if self.transform and cached is None:
             frames = [self.transform(f) for f in frames]
 
         # GT in cropped region

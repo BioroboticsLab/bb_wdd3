@@ -60,3 +60,6 @@ viewer/.eval_cache.pkl*
 configs/*.bak.*
 external/
 .commitmsg
+
+# Slurm scripts and logs
+sbatch/

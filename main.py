@@ -11,6 +11,8 @@ from src.eval.eval import eval
 import torch.optim as optim
 from torch.utils.data import DataLoader, random_split
 from src.data.dataset import TemporalWaggleCollator, VideoYoloDataset
+from src.data.dataframes import prepare_dataframes
+from src.data.crop_cache import CropCache
 from src.data.dataset_tempaug import VideoYoloDatasetTemporalJitter
 from src.models.model import R2Plus1D_YOLO_MultiHead
 from src.loss.loss import WaggleDetectionLoss
@@ -64,34 +66,8 @@ def main(args):
     data = pd.read_csv(config['data']['annotations'])
     full_data_size = len(data)
 
-    # Stratified video-level split (stem-based to prevent info-leak between variants):
-    # All resolution/fps variants of the same source video go to the same split.
-    from src.utils.video_utils import train_val_split_videos
-    train_videos, _ = train_val_split_videos(
-        data['video_name'].unique(),
-        train_ratio=config['data']['train_ratio'],
-        seed=SEED
-    )
-
-    train_df = data[data['video_name'].isin(train_videos)].reset_index(drop=True)
-    test_df  = data[~data['video_name'].isin(train_videos)].reset_index(drop=True)
-
-    # Balance/subsample data
-    if config['data']['data_fraction_divisor'] > 1:
-        train_df = balance_sample(train_df, config['data']['data_fraction_divisor'])
-        #test_df  = balance_sample(test_df,  config['data']['data_fraction_divisor'])
-
-    # Cap specific over-represented labs (train only -- val/test stays on the
-    # true, natural distribution so it remains a fair comparison point).
-    # Sampled whole-dance, duration-stratified so short/medium/long waggle
-    # runs stay evenly represented instead of random row sampling skewing
-    # toward long runs (which have far more rows each).
-    if config['data'].get('lab_caps'):
-        train_df = cap_lab_samples_by_dance(
-            train_df, config['data']['lab_caps'],
-            n_duration_bins=config['data'].get('n_duration_bins', 3),
-            seed=SEED,
-        )
+    # same split / balance / cap steps as the crop cache builder (src/data/dataframes.py)
+    train_df, test_df, train_videos = prepare_dataframes(config, data, SEED)
 
     n_unique_videos = data['video_name'].nunique()
     print(f"Using: {len(train_df)} train / {len(test_df)} test samples (from {full_data_size} total).")
@@ -150,6 +126,18 @@ def main(args):
         std=config['augmentations']['std'],
         )
 
+    # optional crop cache (see src/data/crop_cache.py): decoded crops instead of video decoding
+    crop_cache = None
+    if config['data'].get('use_cache', False):
+        if not config['data'].get('cache_dir'):
+            raise ValueError("data.use_cache is true but data.cache_dir is not set")
+        if config['augmentations']['temporal_jitter'] is True:
+            raise ValueError("data.use_cache does not work with augmentations.temporal_jitter")
+        crop_cache = CropCache(config['data']['cache_dir'])
+        print(f"Using crop cache {config['data']['cache_dir']} with {len(crop_cache)} windows")
+    else:
+        print("Crop cache off: windows are read from the video files")
+
     if config['augmentations']['temporal_jitter'] is True:
         # applies temporal jitter to entire dataset as done in action detection
         train_dataset = VideoYoloDatasetTemporalJitter(
@@ -193,7 +181,8 @@ def main(args):
             max_detections_per_cell=config['model']['max_detections_per_cell'],
             n_classes=config['model']['n_classes'],
             augment=train_augmentation,
-            is_training=True
+            is_training=True,
+            cache=crop_cache
         )
 
         test_dataset = VideoYoloDataset(
@@ -207,7 +196,8 @@ def main(args):
             max_detections_per_cell=config['model']['max_detections_per_cell'],
             n_classes=config['model']['n_classes'],
             augment=None,
-            is_training=False
+            is_training=False,
+            cache=crop_cache
         )
 
     collator = TemporalWaggleCollator()
@@ -246,7 +236,9 @@ def main(args):
                                     transformer_layers=config['model']['transformer_layers'],
                                     self_attention=config['model']['self_attention'],
                                     cross_attention=config['model']['cross_attention'],
-                                    dropout_rate=config['model']['dropout']
+                                    dropout_rate=config['model']['dropout'],
+                                    # checkpointing saves memory but is about 20% slower, default stays on
+                                    use_gradient_checkpointing=config['model'].get('gradient_checkpointing', True)
                                     )
 
     model = model.to(device)
@@ -302,6 +294,7 @@ def main(args):
 
     # Resume from checkpoint if provided
     start_epoch = 0
+    resume_wandb_id = None
     monitor_metric = config['eval']['metric']
     best_score = float('inf') if monitor_metric == 'loss' else 0.0
 
@@ -333,6 +326,7 @@ def main(args):
         # which already equals the 0-indexed index of the next epoch to run
         start_epoch = checkpoint['epoch']
         best_score = checkpoint['best_score']
+        resume_wandb_id = checkpoint.get('wandb_run_id')   # continue the same wandb run
 
         if args.reset_scheduler:
             remaining_epochs = config['train']['epochs'] - start_epoch
@@ -373,8 +367,8 @@ def main(args):
         "seed": SEED,
     },
     name=run_name,
-    id=args.wandb_run_id,
-    resume="allow" if args.wandb_run_id else None
+    id=args.wandb_run_id or resume_wandb_id,
+    resume="allow" if (args.wandb_run_id or resume_wandb_id) else None
 )
     for epoch in range(start_epoch, config['train']['epochs']):
         print(f'\n Epoch {epoch+1}/{config["train"]["epochs"]}')
