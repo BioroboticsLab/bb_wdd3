@@ -27,7 +27,15 @@ it binds `0.0.0.0`, not localhost — see [Remote access](#remote-access). To ru
 | `--checkpoint` | none | Model `.pth`. **Without it the prediction and evaluation features are disabled** and the server is a ground-truth viewer only |
 | `--device` | auto | `cuda:0`, `cpu`, … Auto picks a GPU if one is available |
 | `--external-videos` | none | Directory of unannotated video to run inference over |
+| `--annotations` | `data/annotations/fps_multires_clean.csv` | Load a different annotation CSV, e.g. a preview of a correction |
+| `--lab` | all | Load only these labs: `berlin`, `jerusalem`, `ucsd`, `bristol` (several allowed) |
+| `--filter` | all | Load only videos whose name contains this text, e.g. `berlin2024` or `ds15fps` |
 | `--debug` | off | Flask debug mode |
+
+`--lab` and `--filter` combine (both must match) and shorten startup. Videos keep the train/val
+assignment they have in the full dataset. Evaluation and optimization then cover only the selected
+videos, with a separate results cache per selection. Note that saving optimized parameters still
+writes to the shared `configs/config.yaml`.
 
 Configuration is read from `configs/config.yaml` at the repository root — in particular the
 `post_process` block, which drives every clustering control in the UI.

@@ -83,6 +83,25 @@ def load_annotations():
     return df
 
 
+# --lab name → get_video_category() code
+LAB_CODES = {"berlin": "0", "jerusalem": "C", "ucsd": "T", "bristol": "B"}
+
+
+def select_videos(video_names, labs=None, substring=None):
+    """Return the names matching --lab and --filter (all names if neither is set).
+
+    Several labs are OR-ed together; --lab and --filter are AND-ed.
+    """
+    selected = list(video_names)
+    if labs:
+        from src.utils.video_utils import get_video_category
+        codes = {LAB_CODES[lab] for lab in labs}
+        selected = [v for v in selected if get_video_category(v) in codes]
+    if substring:
+        selected = [v for v in selected if substring.lower() in v.lower()]
+    return selected
+
+
 def build_recording_index(df):
     """Build a lookup: base_recording_id → {variants, waggle_runs}.
 
@@ -200,16 +219,61 @@ frame_server = FrameServer(FRAME_CACHE_SIZE)
 
 
 # ---------------------------------------------------------------------------
+# Command line
+# ---------------------------------------------------------------------------
+
+def build_arg_parser():
+    parser = argparse.ArgumentParser(description="Waggle Dance Annotation Viewer")
+    parser.add_argument("--host", default="localhost",
+                        help="Bind address (use 0.0.0.0 for public)")
+    parser.add_argument("--port", type=int, default=5050)
+    parser.add_argument("--debug", action="store_true")
+    parser.add_argument("--checkpoint", type=str, default=None,
+                        help="Path to model checkpoint (.pth) for prediction overlay")
+    parser.add_argument("--device", type=str, default=None,
+                        help="Device for model inference: 'cpu', 'cuda:0', etc. "
+                             "Default: auto (GPU if available, else CPU)")
+    parser.add_argument("--external-videos", type=str, default=None,
+                        help="Path to directory with unannotated videos for inference")
+    parser.add_argument("--annotations", type=str, default=None,
+                        help="Annotation CSV to load instead of "
+                             "data/annotations/fps_multires_clean.csv")
+    parser.add_argument("--lab", nargs="+", choices=sorted(LAB_CODES), default=None,
+                        help="Only load annotated videos from these labs. Default: all")
+    parser.add_argument("--filter", type=str, default=None,
+                        help="Only load annotated videos whose name contains this text "
+                             "(case-insensitive). Default: all")
+    return parser
+
+
+# Parsed here rather than under __main__ because --lab/--filter are needed while
+# the data loads, which happens at import time.
+cli_args = build_arg_parser().parse_args() if __name__ == "__main__" else None
+_labs = cli_args.lab if cli_args else None
+_substring = cli_args.filter if cli_args else None
+_annotations = cli_args.annotations if cli_args else None
+if _annotations:
+    ANNOTATIONS_PATH = os.path.abspath(_annotations)
+
+# Names a filtered selection, e.g. "_berlin_ds15fps"; empty when loading everything.
+FILTER_TAG = "".join(
+    "_" + re.sub(r"[^A-Za-z0-9.-]", "-", part)
+    for part in sorted(_labs or []) + ([_substring.lower()] if _substring else [])
+)
+# Also separate the results cache per annotation file.
+CACHE_TAG = FILTER_TAG
+if _annotations:
+    CACHE_TAG += "_" + os.path.splitext(os.path.basename(_annotations))[0]
+
+
+# ---------------------------------------------------------------------------
 # Startup — load data
 # ---------------------------------------------------------------------------
 
-print("Loading annotations …")
+print(f"Loading annotations from {ANNOTATIONS_PATH} …")
 annotations_df = load_annotations()
-print(f"  {len(annotations_df):,} rows, {annotations_df['video_name'].nunique()} videos")
-
-print("Building recording index …")
-recording_index = build_recording_index(annotations_df)
-print(f"  {len(recording_index)} base recordings")
+all_video_names = annotations_df['video_name'].unique()
+print(f"  {len(annotations_df):,} rows, {len(all_video_names)} videos")
 
 # Compute train/val split (stem-based to prevent info-leak between variants)
 print("Computing train/val split …")
@@ -219,11 +283,27 @@ with open(CONFIG_PATH) as _f:
 _SEED = 42
 _train_ratio = _config['data']['train_ratio']
 train_videos, val_videos = train_val_split_videos(
-    annotations_df['video_name'].unique(),
+    all_video_names,
     train_ratio=_train_ratio,
     seed=_SEED
 )
+
+# Filter only after the split, so a video keeps its train/val assignment.
+if FILTER_TAG:
+    _selected = set(select_videos(all_video_names, _labs, _substring))
+    if not _selected:
+        raise SystemExit(f"No annotated videos match --lab {_labs} --filter {_substring!r}")
+    annotations_df = annotations_df[
+        annotations_df['video_name'].isin(_selected)
+    ].reset_index(drop=True)
+    train_videos &= _selected
+    val_videos &= _selected
+    print(f"  Filtered to {len(annotations_df):,} rows, {len(_selected)} videos")
 print(f"  {len(train_videos)} train / {len(val_videos)} val videos")
+
+print("Building recording index …")
+recording_index = build_recording_index(annotations_df)
+print(f"  {len(recording_index)} base recordings")
 
 # Load GT overrides (sidecar JSON for annotation edits)
 from viewer.gt_overrides import (
@@ -600,7 +680,8 @@ def scan_external_videos():
     if not EXTERNAL_VIDEO_DIR or not os.path.isdir(EXTERNAL_VIDEO_DIR):
         return []
 
-    annotated_names = set(annotations_df['video_name'].unique()) if 'annotations_df' in globals() else set()
+    # Unfiltered, so videos excluded by --lab/--filter don't reappear as external.
+    annotated_names = set(all_video_names)
     video_extensions = {'.mp4', '.avi', '.mov', '.mkv', '.MP4', '.AVI', '.MOV'}
     external = []
 
@@ -956,7 +1037,8 @@ class EvaluationEngine:
     Runs in a background thread with progress tracking.
     """
 
-    CACHE_PATH = os.path.join(os.path.dirname(__file__), '.eval_cache.pkl')
+    # Per selection: cached predictions are aligned row by row with annotations_df.
+    CACHE_PATH = os.path.join(os.path.dirname(__file__), f'.eval_cache{CACHE_TAG}.pkl')
 
     def __init__(self):
         self._results = None          # cached final results dict
@@ -3513,19 +3595,7 @@ def api_model_view(video_name):
 # ---------------------------------------------------------------------------
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Waggle Dance Annotation Viewer")
-    parser.add_argument("--host", default="localhost",
-                        help="Bind address (use 0.0.0.0 for public)")
-    parser.add_argument("--port", type=int, default=5050)
-    parser.add_argument("--debug", action="store_true")
-    parser.add_argument("--checkpoint", type=str, default=None,
-                        help="Path to model checkpoint (.pth) for prediction overlay")
-    parser.add_argument("--device", type=str, default=None,
-                        help="Device for model inference: 'cpu', 'cuda:0', etc. "
-                             "Default: auto (GPU if available, else CPU)")
-    parser.add_argument("--external-videos", type=str, default=None,
-                        help="Path to directory with unannotated videos for inference")
-    args = parser.parse_args()
+    args = cli_args
 
     # Set up external videos directory
     if args.external_videos:
@@ -3553,6 +3623,8 @@ if __name__ == "__main__":
         print(f"  Model:   None (start with --checkpoint to enable predictions)")
     if EXTERNAL_VIDEO_DIR:
         print(f"  Videos:  {EXTERNAL_VIDEO_DIR} ({len(_external_video_paths)} external)")
+    if FILTER_TAG:
+        print(f"  Filter:  lab={args.lab} name={args.filter!r}")
     print(f"{'=' * 60}\n")
 
     app.run(host=args.host, port=args.port, debug=args.debug, threaded=True)

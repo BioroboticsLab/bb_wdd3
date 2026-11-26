@@ -44,7 +44,7 @@ import os
 import subprocess
 import pandas as pd
 
-# The only things that should change between batches -- all five settings
+# The only things that should change between batches -- all six settings
 # below, together, in this one place. (integrate_raw_videos.py imports
 # VIDEO_EXT/ROTATE_DEGREES/RESOLUTION_DIVISORS from here rather than
 # defining its own copies, so a batch switch only ever means editing this
@@ -69,7 +69,18 @@ import pandas as pd
 BATCH = "ucsd_2026"
 DEST_PREFIX = ""
 VIDEO_EXT = ".MP4"
+# ROTATE_DEGREES only describes the VIDEO. Whether the annotations need the
+# same rotation depends on what the annotator was looking at, which is
+# ANNOTATION_FRAME. Required (no default) whenever ROTATE_DEGREES != 0:
+#   "source"  - clicked on the raw, unrotated video: positions and directions
+#               are rotated together with the pixels.
+#   "rotated" - clicked on an already-rotated view: positions and directions
+#               are used as they are.
+# Don't guess. Draw one click on both versions of a frame and see which lands
+# on a bee. berlin_2024 (ROTATE_DEGREES = 90) is "rotated"; assuming "source"
+# for it once put every annotation on empty comb.
 ROTATE_DEGREES = 0
+ANNOTATION_FRAME = None
 RESOLUTION_DIVISORS = [1, 2]
 
 RAW_ANNOT_DIR = f"./data/raw/annotations/{BATCH}"
@@ -145,6 +156,19 @@ def ffprobe_wh(path):
     return int(w), int(h)
 
 
+def annotation_rotation_degrees():
+    """Degrees the annotations must be rotated by to match the integrated video."""
+    if not ROTATE_DEGREES:
+        return 0
+    if ANNOTATION_FRAME not in ("source", "rotated"):
+        raise SystemExit(
+            f"ROTATE_DEGREES = {ROTATE_DEGREES}, so ANNOTATION_FRAME must be set to "
+            f"\"source\" or \"rotated\" (got {ANNOTATION_FRAME!r}). See the settings "
+            f"block in scripts/convert_raw_annotations.py."
+        )
+    return ROTATE_DEGREES if ANNOTATION_FRAME == "source" else 0
+
+
 def rotate_position(x, y, w_orig, h_orig, degrees):
     """Map a position from the raw (pre-rotation) frame into the
     post-rotation frame -- must match the ffmpeg transpose
@@ -172,14 +196,15 @@ def convert_rows(rows, raw_video_filename=None):
 
     raw_video_filename: the source video's filename under RAW_VIDEO_DIR
     (as returned by guess_video_filename(), NOT the CSV's own possibly-messy
-    video_name column) -- only needed when ROTATE_DEGREES requires mapping
-    positions/directions from the raw (pre-rotation) frame into the
-    post-rotation frame this batch's videos were actually integrated at.
+    video_name column) -- only needed when the annotations were clicked on the
+    raw (pre-rotation) frame and have to be mapped into the post-rotation
+    frame this batch's videos were integrated at (see ANNOTATION_FRAME).
     """
     out = []
 
+    degrees = annotation_rotation_degrees()
     w_orig = h_orig = None
-    if ROTATE_DEGREES and raw_video_filename:
+    if degrees and raw_video_filename:
         src_path = os.path.join(RAW_VIDEO_DIR, raw_video_filename)
         w_orig, h_orig = ffprobe_wh(src_path)
 
@@ -193,10 +218,10 @@ def convert_rows(rows, raw_video_filename=None):
             wx, wy = w_pos[0], w_pos[1]
             tx, ty = t_pos[0], t_pos[1]
             dx, dy = w_dir[0], w_dir[1]
-            if ROTATE_DEGREES:
-                wx, wy = rotate_position(wx, wy, w_orig, h_orig, ROTATE_DEGREES)
-                tx, ty = rotate_position(tx, ty, w_orig, h_orig, ROTATE_DEGREES)
-                dx, dy = rotate_direction(dx, dy, ROTATE_DEGREES)
+            if degrees:
+                wx, wy = rotate_position(wx, wy, w_orig, h_orig, degrees)
+                tx, ty = rotate_position(tx, ty, w_orig, h_orig, degrees)
+                dx, dy = rotate_direction(dx, dy, degrees)
 
             out.append({
                 "video_name": video_name,
@@ -219,6 +244,7 @@ def guess_video_filename(csv_fname):
 
 
 def main():
+    annotation_rotation_degrees()   # fail before any work if ANNOTATION_FRAME is unset
     csv_files = sorted(f for f in os.listdir(RAW_ANNOT_DIR) if f.endswith(".csv"))
     print(f"Checking {len(csv_files)} annotation CSVs (per-file, independent)...")
     print()
@@ -231,7 +257,7 @@ def main():
         is_clean, issues, rows = check_file(fname)
         video_name = guess_video_filename(fname)
 
-        # ROTATE_DEGREES != 0 means convert_rows() needs to ffprobe the raw
+        # A rotated batch means convert_rows() needs to ffprobe the raw
         # video's dimensions -- a CSV with no matching video (orphan) can't
         # be rotation-corrected, so treat it the same as any other skip
         # rather than letting ffprobe crash the whole run on it.

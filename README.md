@@ -169,6 +169,14 @@ BATCH = "jerusalem_2026"   # <- change this per batch, before running the chain
 DEST_PREFIX = "C_"         # <- and this (see "Lab prefix" below)
 ```
 
+**Rotation and `ANNOTATION_FRAME`.** `ROTATE_DEGREES` describes the *video*
+only. If it is non-zero you must also set `ANNOTATION_FRAME` to say what the
+annotator was looking at: `"source"` (clicked on the raw, unrotated video, so
+the coordinates are rotated with it) or `"rotated"` (clicked on an
+already-rotated view, so they are used as they are). There is no default and
+the converter stops without it. If unsure, draw one click on both versions of a
+frame and see which one lands on a bee.
+
 **Lab prefix.** The pipeline (and training code -- `lab_source()` /
 `get_video_category()` in `src/utils/dance_eval.py` /
 `src/utils/video_utils.py`) identifies which lab a video came from, and
@@ -237,6 +245,12 @@ caught by that older, narrower filter, so all 4 resolution tiers are kept.
    windows. Writes to `data/raw/<BATCH>_annotations_fps_expanded.csv`.
 
 6. **Merge into the training set**: `python scripts/merge_new_annotations.py`
+   First checks that the new annotations land on motion in the videos
+   (`scripts/check_annotation_alignment.py`) and refuses to merge if they
+   don't, which catches wrong rotation or scale. The check is a heuristic:
+   look at the crops it writes to `outputs/alignment_check/`, and confirm a few
+   recordings in the viewer (`viewer/server.py --annotations <csv>`). Pass
+   `--skip-alignment-check` only after confirming the annotations are correct.
    Backs up `data/annotations/fps_multires_clean.csv` to `.csv.bak` (once --
    won't overwrite an existing backup). Rows for `video_name`s already
    present in the clean CSV are skipped (not re-merged, not treated as an

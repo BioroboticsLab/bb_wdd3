@@ -16,9 +16,16 @@ data/raw/annotations/<BATCH>/). Rows for video_names already present in
 the clean CSV are skipped (not re-merged, not treated as an error); only
 rows for video_names not yet in the clean CSV get appended.
 
+Before anything is written, the new rows are checked against the videos
+(check_annotation_alignment.py). If annotations don't land on motion -- e.g.
+coordinates rotated when they shouldn't be -- the merge is refused.
+
 Usage:
     python scripts/merge_new_annotations.py
+    python scripts/merge_new_annotations.py --skip-alignment-check   # only after
+        # looking at the crops in outputs/alignment_check/ and finding them correct
 """
+import argparse
 import os
 import shutil
 import sys
@@ -27,6 +34,7 @@ import pandas as pd
 
 sys.path.insert(0, os.path.dirname(__file__))
 from convert_raw_annotations import BATCH
+from check_annotation_alignment import CROP_DIR, check_alignment, failures
 
 NEW_PATH = f"./data/raw/{BATCH}_annotations_fps_expanded.csv"
 CLEAN_PATH = "./data/annotations/fps_multires_clean.csv"
@@ -34,6 +42,10 @@ BACKUP_PATH = "./data/annotations/fps_multires_clean.csv.bak"
 
 
 def main():
+    parser = argparse.ArgumentParser(description="Merge a batch into the training annotations")
+    parser.add_argument("--skip-alignment-check", action="store_true")
+    args = parser.parse_args()
+
     new_df = pd.read_csv(NEW_PATH)
     clean_df = pd.read_csv(CLEAN_PATH)
 
@@ -48,6 +60,17 @@ def main():
         print("Nothing new to merge -- every video in "
               f"{NEW_PATH} is already in {CLEAN_PATH}.")
         return
+
+    if not args.skip_alignment_check:
+        print("Checking that the new annotations line up with the videos ...")
+        scores = check_alignment(to_add)
+        bad = failures(scores)
+        if bad:
+            raise SystemExit(
+                f"NOT merged: {len(bad)} of {len(scores)} checked recordings look misaligned.\n"
+                f"Look at the crops in {CROP_DIR}/ -- the marker should be on a bee.\n"
+                f"Common cause: wrong ANNOTATION_FRAME in convert_raw_annotations.py."
+            )
 
     if not os.path.exists(BACKUP_PATH):
         shutil.copy2(CLEAN_PATH, BACKUP_PATH)
