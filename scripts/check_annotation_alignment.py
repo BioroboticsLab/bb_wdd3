@@ -30,8 +30,10 @@ VIDEO_DIR = "./data/videos"
 CROP_DIR = "./outputs/alignment_check"
 MIN_SCORE = 0.9
 MAX_RUNS = 8            # per recording; spread over the whole video
-COLUMNS = ["video_name", "waggle_run_id", "waggle_start", "waggle_end",
-           "origin_x", "origin_y"]
+# x1,y1 are the positions training and the viewer use (origin_x/y are not, and
+# are unscaled in some older rows). A run's first window holds its start position.
+COLUMNS = ["video_name", "waggle_run_id", "start_frame", "waggle_start", "waggle_end",
+           "x1", "y1"]
 TIER = re.compile(r"_(\d+)_(\d+)((?:_ds\d+fps)*)\.mp4$")
 
 
@@ -49,7 +51,7 @@ def pick_videos(video_names):
 
 def score_video(video_path, runs, crop_path=None):
     """Median motion percentile at the annotated spot over `runs`, or None."""
-    wanted = [(int(r.waggle_start), int(r.waggle_end), r.origin_x, r.origin_y)
+    wanted = [(int(r.waggle_start), int(r.waggle_end), r.x1, r.y1)
               for r in runs.itertuples()]
     cap = cv2.VideoCapture(video_path)
     sums = [None] * len(wanted)
@@ -105,6 +107,7 @@ def check_alignment(df, video_dir=VIDEO_DIR, max_videos=10, crop_dir=CROP_DIR):
     scores = {}
     for name in names:
         runs = (df[df["video_name"] == name][COLUMNS]
+                .sort_values("start_frame", kind="stable")
                 .drop_duplicates("waggle_run_id")
                 .sort_values("waggle_start"))
         if len(runs) > MAX_RUNS:

@@ -5,12 +5,25 @@ One task builds every n_tasks-th window, so the build can run as a Slurm array:
     python scripts/build_crop_cache.py --config configs/config_balanced_300k.yaml \
         --out_dir /path/to/crop_cache --task 0 --n_tasks 80
 Safe to run again: a task whose index file exists is skipped.
+
+After annotations change, --only_missing adds just the windows the cache doesn't
+have yet (a changed position gives a new key) as new shards next to the existing
+ones, which are not touched:
+    python scripts/build_crop_cache.py --config configs/config_balanced_300k.yaml \
+        --out_dir /path/to/crop_cache --only_missing --task 0 --n_tasks 8
+New shards are numbered from --first_shard (1000) + task, and "missing" is judged
+against shards below that number only, so parallel tasks agree on the work list.
+Use the same --n_tasks for every task of one round. For a later second round,
+pass a higher number, e.g. --first_shard 2000.
 """
 import argparse
+import glob
 import os
+import re
 import sys
 import time
 
+import numpy as np
 import pandas as pd
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -35,15 +48,31 @@ def make_datasets(config):
     return train_ds, test_ds
 
 
+def cached_keys(cache_dir, below_shard):
+    """Keys stored in the shards numbered lower than below_shard."""
+    keys = []
+    for path in glob.glob(os.path.join(cache_dir, "index_*.npy")):
+        if int(re.search(r"index_(\d+)\.npy$", path).group(1)) < below_shard:
+            keys.append(np.load(path)["key"])
+    if not keys:
+        raise SystemExit(f"--only_missing: no existing cache in {cache_dir}")
+    return np.concatenate(keys)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", required=True)
     ap.add_argument("--out_dir", required=True)
     ap.add_argument("--task", type=int, default=0)
     ap.add_argument("--n_tasks", type=int, default=1)
+    ap.add_argument("--only_missing", action="store_true",
+                    help="Add only windows that the existing cache in --out_dir lacks")
+    ap.add_argument("--first_shard", type=int, default=1000,
+                    help="Shard number of task 0 with --only_missing")
     args = ap.parse_args()
 
-    index_path = os.path.join(args.out_dir, f"index_{args.task:04d}.npy")
+    shard_id = args.first_shard + args.task if args.only_missing else args.task
+    index_path = os.path.join(args.out_dir, f"index_{shard_id:04d}.npy")
     if os.path.exists(index_path):
         print("task", args.task, "already done, skipping")
         return
@@ -52,10 +81,16 @@ def main():
     train_ds, test_ds = make_datasets(config)
     items = [(train_ds, i) for i in range(len(train_ds))] + [(test_ds, i) for i in range(len(test_ds))]
     keys = {id(train_ds): window_keys(train_ds.data), id(test_ds): window_keys(test_ds.data)}
+    if args.only_missing:
+        have = cached_keys(args.out_dir, args.first_shard)
+        missing = {d: ~np.isin(k, have) for d, k in keys.items()}   # keys from the full table
+        total = len(items)
+        items = [(ds, i) for ds, i in items if missing[id(ds)][i]]
+        print(f"{len(items)} of {total} windows are not in the cache yet", flush=True)
     mine = [(ds, i) for j, (ds, i) in enumerate(items) if j % args.n_tasks == args.task]
     print(f"task {args.task}/{args.n_tasks}: {len(mine)} of {len(items)} windows", flush=True)
 
-    writer = ShardWriter(args.out_dir, args.task)
+    writer = ShardWriter(args.out_dir, shard_id)
     t0 = time.time()
     for n, (ds, i) in enumerate(mine):
         gray, x_min, y_min, oh, ow = ds.build_cache_record(i)
