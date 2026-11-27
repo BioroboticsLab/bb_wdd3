@@ -230,6 +230,8 @@ def main(args):
     print(f'{len(test_loader) * config["val"]["batch_size"]} videos in total.')
 
     model = R2Plus1D_YOLO_MultiHead(n_classes=config['model']['n_classes'],
+                                    # true = Kinetics weights for the backbone, false = train it from scratch
+                                    pretrained=config['model'].get('pretrained', True),
                                     max_detections_per_cell=config['model']['max_detections_per_cell'],
                                     grid_size=config['model']['grid_size'],
                                     transformer_heads=config['model']['transformer_heads'],

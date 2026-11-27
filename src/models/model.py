@@ -61,6 +61,7 @@ class R2Plus1D_YOLO_MultiHead(nn.Module):
         self.use_gradient_checkpointing = use_gradient_checkpointing
         self.use_self_attention = self_attention
         self.use_cross_attention = cross_attention
+        self.pretrained = pretrained
 
         self.detection_params = 7
         self.total_outputs_per_cell = self.max_detections_per_cell * self.detection_params
@@ -227,7 +228,11 @@ class R2Plus1D_YOLO_MultiHead(nn.Module):
 
     def _initialize_weights(self):
         """Kaiming init for conv layers; special small-weight init for final detection convs."""
-        for m in self.modules():
+        # leave the pretrained backbone alone, otherwise its Kinetics weights are overwritten
+        modules = [m for name, child in self.named_children()
+                   if not (self.pretrained and name == 'backbone')
+                   for m in child.modules()]
+        for m in modules:
             if isinstance(m, (nn.Conv2d, nn.Conv3d)):
                 nn.init.kaiming_normal_(m.weight, mode='fan_out', nonlinearity='relu')
                 if m.bias is not None:
