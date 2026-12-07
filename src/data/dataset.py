@@ -7,6 +7,8 @@ from torchvision.transforms import ToTensor
 from src.data.video_loader import load_video_frames
 import os
 from src.utils.video_utils import get_video_category
+from src.utils.dance_eval import lab_source
+from src.data.dancers import add_other_dancers, bee_size_group, fade_radius_cells
 from collections import Counter
 
 class TemporalWaggleCollator:
@@ -19,12 +21,15 @@ class TemporalWaggleCollator:
         labels = [sample['label'] for sample in batch]
         metadata = [sample['metadata'] for sample in batch]
 
-        return {
+        out = {
             "video": torch.stack(videos),
             "targets": torch.stack(targets),
             "label": torch.tensor(labels),
             "metadata": metadata
         }
+        if "fade_radius" in batch[0]:
+            out["fade_radius"] = torch.tensor([sample["fade_radius"] for sample in batch], dtype=torch.float32)
+        return out
 
 class VideoYoloDataset(Dataset):    
     """
@@ -74,8 +79,12 @@ class VideoYoloDataset(Dataset):
     """
     def __init__(self, dataframe, video_dir, transform=None, width=224, height=224, 
                  window_size=16, grid_size=25, max_detections_per_cell=1, n_classes=1,
-                 augment=None, is_training=True, cache=None):
+                 augment=None, is_training=True, cache=None, other_dancers=None, fade=None):
 
+        # other_dancers: OtherDancers for this dataframe, marks every dancing bee in the crop (None = only the row's own)
+        # fade: dict(bee_fraction={lab: bee length / frame width}, radius_bees, max_cells), adds "fade_radius" to samples
+        self.other_dancers = other_dancers
+        self.fade = fade
         self.data = dataframe
         self.video_dir = video_dir
         self.transform = transform
@@ -229,14 +238,16 @@ class VideoYoloDataset(Dataset):
 
         # Apply augmentations
         aug_info = None
+        aug_matrix, aug_scale = None, 1.0
         if self.augment:
             target_dict = {
-                "x": x, 
+                "x": x,
                 "y": y,
                 "dir_x": row.get('direction_x', 1.0),
                 "dir_y": row.get('direction_y', 0.0)
             }
             frames, target_dict, aug_info = self.augment(frames, target_dict)
+            aug_matrix, aug_scale = target_dict.get("matrix"), target_dict.get("scale", 1.0)
             x, y = target_dict["x"], target_dict["y"]
             dir_x, dir_y = target_dict["dir_x"], target_dict["dir_y"]
         else:
@@ -293,7 +304,12 @@ class VideoYoloDataset(Dataset):
             target_tensor[grid_y, grid_x, 0, 4] = dir_y
             target_tensor[grid_y, grid_x, 0, 5] = start_norm
             target_tensor[grid_y, grid_x, 0, 6] = end_norm
-        
+
+        # the other bees dancing in this window and crop (after the row's own, which keeps its cell)
+        if self.other_dancers is not None:
+            add_other_dancers(target_tensor, self.other_dancers.get(idx), x_min, y_min, aug_matrix,
+                              W, H, start_frame, end_frame)
+
         if "fps" in video_name:
             idx_fps = video_name.find("fps")
             fps = video_name[idx_fps-2:idx_fps]
@@ -304,7 +320,7 @@ class VideoYoloDataset(Dataset):
             else:
                 fps = 60
         
-        return {
+        sample = {
             "video": frames_tensor,
             "targets": target_tensor,
             "label": label,
@@ -319,6 +335,10 @@ class VideoYoloDataset(Dataset):
                 "fps": fps
             }
         }
+        if self.fade is not None:
+            sample["fade_radius"] = fade_radius_cells(bee_size_group(video_name, lab_source(video_name)), original_w, aug_scale,
+                                                      self.width / self.grid_size, **self.fade)
+        return sample
 
     def get_item_debug(self, idx, crop_mode='inference'):
         """Run the exact same pipeline as __getitem__ but return all intermediate stages.

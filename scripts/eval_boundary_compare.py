@@ -13,10 +13,11 @@ import pickle
 import sys
 
 import cv2
+import numpy as np
 import pandas as pd
 import torch
 import yaml
-from torch.utils.data import DataLoader
+from torch.utils.data import DataLoader, Subset
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from src.data.crop_cache import CropCache
@@ -25,10 +26,28 @@ from src.data.dataset import TemporalWaggleCollator, VideoYoloDataset
 from src.models.model import R2Plus1D_YOLO_MultiHead
 from src.utils.dance_eval import (average_overlapping_predictions, compute_crop_origins,
                                   compute_dance_level_metrics, cross_window_cluster_predictions,
-                                  deduplicate_gt_dances)
+                                  deduplicate_gt_dances, lab_source)
 from src.utils.eval_utils import get_preds_gt, yolo_to_img_space
+from src.utils.eval_utils_fast import yolo_to_img_space_vectorized
 
 SEED = 42
+
+
+def same_detections(a, b):
+    """Do two decoders give the same detections (same cells and frames, values equal within 0.001)?"""
+    if len(a) != len(b):
+        return False
+    for x, y in zip(a, b):
+        if len(x) != len(y):
+            return False
+        for p, q in zip(x, y):
+            if p["grid_cell"] != q["grid_cell"] or p["temporal_offsets"] != q["temporal_offsets"]:
+                return False
+            if not np.allclose([p["confidence"], *p["position"], *p["direction"]],
+                               [q["confidence"], *q["position"], *q["direction"]], atol=1e-3):
+                return False
+    return True
+CHUNK = 20000          # windows decoded at a time, so the raw model outputs never pile up in memory
 
 
 def main():
@@ -56,17 +75,22 @@ def main():
                                grid_size=model_cfg["grid_size"], max_detections_per_cell=model_cfg["max_detections_per_cell"],
                                n_classes=model_cfg["n_classes"], augment=None, is_training=False,
                                cache=CropCache(data_cfg["cache_dir"]))
-    loader = DataLoader(dataset, batch_size=config["val"]["batch_size"], collate_fn=TemporalWaggleCollator(),
-                        shuffle=False, num_workers=args.num_workers, pin_memory=torch.cuda.is_available())
+    loaders = [DataLoader(Subset(dataset, range(i, min(i + CHUNK, len(dataset)))), batch_size=config["val"]["batch_size"],
+                          collate_fn=TemporalWaggleCollator(), shuffle=False, num_workers=args.num_workers,
+                          pin_memory=torch.cuda.is_available())
+               for i in range(0, len(dataset), CHUNK)]
 
     model = R2Plus1D_YOLO_MultiHead(n_classes=model_cfg["n_classes"], pretrained=False,   # weights come from the checkpoint
                                     max_detections_per_cell=model_cfg["max_detections_per_cell"],
                                     grid_size=model_cfg["grid_size"], transformer_heads=model_cfg["transformer_heads"],
                                     transformer_layers=model_cfg["transformer_layers"],
                                     self_attention=model_cfg["self_attention"], cross_attention=model_cfg["cross_attention"],
-                                    dropout_rate=model_cfg["dropout"])
+                                    dropout_rate=model_cfg["dropout"], neck=model_cfg.get("neck", False),
+                                    neck_type=model_cfg.get("neck_type", "fpn"), sppelan=model_cfg.get("sppelan", False),
+                                    temporal_pos_encoding=model_cfg.get("temporal_pos_encoding", False))
 
     gt = deduplicate_gt_dances(test_df)
+    decoder = None                       # chosen on the first chunk
     origins, video_res, video_fps = None, {}, {}
 
     for path in args.checkpoints:
@@ -81,13 +105,23 @@ def main():
         epoch = ck["epoch"]
         print(f"\n{path}: epoch {epoch}, running the model", flush=True)
 
-        raw, _, starts, ends, names, _, res = get_preds_gt(model, loader, device)
-        preds = yolo_to_img_space(raw, all_starts=starts, all_ends=ends,
-                                  confidence_threshold=config["eval"]["confidence_threshold"],
-                                  window_size=data_cfg["window_size"],
-                                  original_size=(data_cfg["width"], data_cfg["height"]),
-                                  max_dets=config["eval"]["max_dets"])
-        del raw
+        preds, parts = [], [[], [], [], []]
+        for loader in loaders:
+            raw, _, c_starts, c_ends, c_names, _, c_res = get_preds_gt(model, loader, device)
+            kw = dict(confidence_threshold=config["eval"]["confidence_threshold"], window_size=data_cfg["window_size"],
+                      original_size=(data_cfg["width"], data_cfg["height"]), max_dets=config["eval"]["max_dets"])
+            if decoder is None:          # use the fast decoder only if it matches the one training uses
+                n = min(320, len(raw))
+                match = same_detections(yolo_to_img_space(raw[:n], all_starts=c_starts[:n], all_ends=c_ends[:n], **kw),
+                                        yolo_to_img_space_vectorized(raw[:n], all_starts=c_starts[:n], all_ends=c_ends[:n], **kw))
+                decoder = yolo_to_img_space_vectorized if match else yolo_to_img_space
+                print(f"DECODER fast decoder matches the training one on {n} windows: {match}", flush=True)
+            preds += decoder(raw, all_starts=c_starts, all_ends=c_ends, **kw)
+            for store, values in zip(parts, (c_starts, c_ends, c_names, c_res)):
+                store.append(values)
+            del raw
+            print(f"decoded {len(preds)} of {len(dataset)} windows", flush=True)
+        starts, ends, names, res = (np.concatenate(p) for p in parts)
 
         if origins is None:
             origins = compute_crop_origins(test_df, crop_w=data_cfg["width"], crop_h=data_cfg["height"],
@@ -108,7 +142,7 @@ def main():
                                                    video_fps=video_fps)
         current_ms = pp.get("temporal_threshold_ms", 300)
         for label, boundary, ms in (("mean (current)", "mean", current_ms), ("union", "union", current_ms),
-                                    ("union, 500 ms (extra)", "union", 500)):
+                                    ):
             runs = cross_window_cluster_predictions(
                 averaged, origins, names, res, video_fps=video_fps,
                 spatial_threshold=pp["spatial_threshold"], temporal_threshold_sec=ms / 1000.0,
@@ -122,6 +156,17 @@ def main():
             print(f"RESULT epoch {epoch} | {label:22s} | mAP {m['comprehensive']['map']:.4f} | recall {c['recall']:.4f} "
                   f"| precision {c['precision']:.4f} | temporal IoU {m['temporal']['mean_iou']:.4f} "
                   f"| runs {c['total_predicted_runs']} for {c['total_gt_dances']} true", flush=True)
+            if "500" in label:
+                continue
+            for lab in sorted({lab_source(v) for v in gt}):          # the same metric, one lab at a time
+                one = compute_dance_level_metrics({v: r for v, r in runs.items() if lab_source(v) == lab},
+                                                  {v: d for v, d in gt.items() if lab_source(v) == lab}, video_res,
+                                                  pos_thresholds=dl["pos_thresholds"],
+                                                  iou_threshold_range=tuple(dl["iou_thresholds"]),
+                                                  angular_thresholds=dl["angular_thresholds"])
+                c = one["coverage"]
+                print(f"LAB epoch {epoch} | {boundary:5s} | {lab:8s} | mAP {one['comprehensive']['map']:.4f} | recall {c['recall']:.4f} "
+                      f"| precision {c['precision']:.4f} | {c['total_gt_dances']} true runs", flush=True)
 
 
 if __name__ == "__main__":

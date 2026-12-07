@@ -17,7 +17,11 @@ def load_pretrained_model(checkpoint_path, config,
                                     transformer_layers=config['model']['transformer_layers'],
                                     self_attention=config['model']['self_attention'],
                                     cross_attention=config['model']['cross_attention'],
-                                    dropout_rate=config['model']['dropout']
+                                    dropout_rate=config['model']['dropout'],
+                                    neck=config['model'].get('neck', False),
+                                    neck_type=config['model'].get('neck_type', 'fpn'),
+                                    sppelan=config['model'].get('sppelan', False),
+                                    temporal_pos_encoding=config['model'].get('temporal_pos_encoding', False)
                                     )
     
     print(f"Loading pretrained weights from {checkpoint_path}")
@@ -57,7 +61,7 @@ def build_param_groups(model, weight_decay):
     decay, no_decay = [], []
     for module_name, module in model.named_modules():
         for param_name, param in module.named_parameters(recurse=False):
-            if "bias" in param_name:
+            if "bias" in param_name or param_name.endswith("_time_pos"):   # position encodings: no decay either
                 no_decay.append(param)
             elif isinstance(module, norm_classes):
                 no_decay.append(param)

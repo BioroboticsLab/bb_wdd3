@@ -16,6 +16,9 @@ from src.data.crop_cache import CropCache
 from src.data.dataset_tempaug import VideoYoloDatasetTemporalJitter
 from src.models.model import R2Plus1D_YOLO_MultiHead
 from src.loss.loss import WaggleDetectionLoss
+from src.loss.loss_yolo import WaggleDetectionLossYolo
+from src.data.dancers import load_excluded_runs, drop_excluded, OtherDancers
+from src.data.same_video import add_runs_of_same_video, load_same_video
 from src.data.augmentation import WaggleAugmentations
 from src.tests.aug_vis import demo_visualization
 import torch.nn  as nn
@@ -30,6 +33,7 @@ from src.utils.dance_eval import (
     average_overlapping_predictions,
     cross_window_cluster_predictions,
     compute_dance_level_metrics,
+    compute_per_lab_dance_metrics,
 )
 import cv2
 from src.utils.vis_utils import reverse_transform_batch, save_frames
@@ -68,6 +72,14 @@ def main(args):
 
     # same split / balance / cap steps as the crop cache builder (src/data/dataframes.py)
     train_df, test_df, train_videos = prepare_dataframes(config, data, SEED)
+
+    # optional, training only: drop badly annotated runs (test stays as it is)
+    excluded = set()
+    if config['data'].get('exclude_runs'):
+        excluded = load_excluded_runs(config['data']['exclude_runs'])
+        before = len(train_df)
+        train_df = drop_excluded(train_df, excluded)
+        print(f"Excluded runs: {len(excluded)} listed in {config['data']['exclude_runs']}, {before - len(train_df)} train samples removed")
 
     n_unique_videos = data['video_name'].nunique()
     print(f"Using: {len(train_df)} train / {len(test_df)} test samples (from {full_data_size} total).")
@@ -138,6 +150,25 @@ def main(args):
     else:
         print("Crop cache off: windows are read from the video files")
 
+    # optional, training only: mark every dancing bee in the crop, not just the row's own
+    other_dancers = None
+    if config['data'].get('mark_all_dancers', False):
+        # looked up in all annotations of the training videos, so rows dropped by balancing still count
+        annotated = data[data['video_name'].isin(train_videos)]
+        if config['data'].get('same_video'):
+            # the runs listed under the other names of the same video count too (src/data/same_video.py)
+            annotated = add_runs_of_same_video(annotated, load_same_video(config['data']['same_video']), excluded)
+        other_dancers = OtherDancers(train_df, annotated, excluded)
+        n_with = int((np.diff(other_dancers.first) > 0).sum())
+        print(f"Marking all dancers: {n_with} of {len(train_df)} train samples overlap another run in time "
+              f"(it is marked when it is inside the crop)")
+    # optional, training only: punish empty cells close to a dance less (needs loss.type yolo)
+    fade = config['data'].get('fade')
+    if fade and config['loss'].get('type') != 'yolo':
+        raise ValueError("data.fade only works with loss.type: yolo")
+    if (fade or other_dancers) and config['augmentations']['temporal_jitter'] is True:
+        raise ValueError("data.fade and data.mark_all_dancers do not work with augmentations.temporal_jitter")
+
     if config['augmentations']['temporal_jitter'] is True:
         # applies temporal jitter to entire dataset as done in action detection
         train_dataset = VideoYoloDatasetTemporalJitter(
@@ -182,7 +213,9 @@ def main(args):
             n_classes=config['model']['n_classes'],
             augment=train_augmentation,
             is_training=True,
-            cache=crop_cache
+            cache=crop_cache,
+            other_dancers=other_dancers,
+            fade=fade
         )
 
         test_dataset = VideoYoloDataset(
@@ -232,6 +265,10 @@ def main(args):
     model = R2Plus1D_YOLO_MultiHead(n_classes=config['model']['n_classes'],
                                     # true = Kinetics weights for the backbone, false = train it from scratch
                                     pretrained=config['model'].get('pretrained', True),
+                                    neck=config['model'].get('neck', False),   # layer4 + neck
+                                    neck_type=config['model'].get('neck_type', 'fpn'),
+                                    sppelan=config['model'].get('sppelan', False),
+                                    temporal_pos_encoding=config['model'].get('temporal_pos_encoding', False),
                                     max_detections_per_cell=config['model']['max_detections_per_cell'],
                                     grid_size=config['model']['grid_size'],
                                     transformer_heads=config['model']['transformer_heads'],
@@ -281,16 +318,26 @@ def main(args):
         anneal_strategy='cos',
         pct_start=pct_start
     )
-    yolocriteria = WaggleDetectionLoss(lambda_obj=config["loss"]["lambda_obj"],
-                                       lambda_coord=config["loss"]["lambda_coord"],
-                                       lambda_noobj=config["loss"]["lambda_noobj"],
-                                       lambda_direction=config["loss"]["lambda_direction"],
-                                       lambda_temporal=config["loss"]["lambda_temporal"],
-                                       use_varifocal=config['loss'].get('use_varifocal', False),
-                                       gamma=config["loss"]["varifocal_gamma"],
-                                       quality_decay=config["loss"]["quality_decay"],
-                                       grid_size=config["loss"]["grid_size"],
-                                       input_size=config["loss"]["input_size"])
+    if config['loss'].get('type', 'original') == 'yolo':
+        yolocriteria = WaggleDetectionLossYolo(conf_gain=config["loss"]["conf_gain"],
+                                               lambda_coord=config["loss"]["lambda_coord"],
+                                               lambda_direction=config["loss"]["lambda_direction"],
+                                               lambda_temporal=config["loss"]["lambda_temporal"],
+                                               grid_size=config["loss"]["grid_size"],
+                                               input_size=config["loss"]["input_size"])
+        print(f"Loss: YOLO-style confidence (gain {config['loss']['conf_gain']}, summed over all cells / dance cells)"
+              + (f", fading {fade}" if fade else ", no fading"))
+    else:
+        yolocriteria = WaggleDetectionLoss(lambda_obj=config["loss"]["lambda_obj"],
+                                           lambda_coord=config["loss"]["lambda_coord"],
+                                           lambda_noobj=config["loss"]["lambda_noobj"],
+                                           lambda_direction=config["loss"]["lambda_direction"],
+                                           lambda_temporal=config["loss"]["lambda_temporal"],
+                                           use_varifocal=config['loss'].get('use_varifocal', False),
+                                           gamma=config["loss"]["varifocal_gamma"],
+                                           quality_decay=config["loss"]["quality_decay"],
+                                           grid_size=config["loss"]["grid_size"],
+                                           input_size=config["loss"]["input_size"])
 
     scaler = torch.amp.GradScaler()
 
@@ -411,7 +458,8 @@ def main(args):
                                             window_size = config['data']['window_size'],
                                             original_size=(config['data']['width'],
                                                            config['data']['height']),
-                                                           max_dets=config['eval']['max_dets'])
+                                                           max_dets=config['eval']['max_dets'],
+                                                           peak_filter=config['eval'].get('peak_filter', False))
 
             # Dance-level metrics: cluster detections across windows into full
             # dance runs and compare against real dances, same pipeline as
@@ -480,6 +528,23 @@ def main(args):
                     'dance/temporal_iou': dance_metrics['temporal']['mean_iou'],
                     'dance/duration_accuracy': dance_metrics['temporal']['duration_accuracy'],
                 }
+
+                # the same metric for each lab on its own, plus the average that counts every lab equally
+                lab_metrics = compute_per_lab_dance_metrics(
+                    predicted_runs, gt_dances, video_res,
+                    pos_thresholds=dl_cfg['pos_thresholds'],
+                    iou_threshold_range=tuple(dl_cfg['iou_thresholds']),
+                    angular_thresholds=dl_cfg['angular_thresholds'],
+                )
+                for lab, m in lab_metrics.items():
+                    dance_wandb_dict[f'dance_lab/{lab}_map'] = m['comprehensive']['map']
+                    dance_wandb_dict[f'dance_lab/{lab}_recall'] = m['coverage']['recall']
+                    dance_wandb_dict[f'dance_lab/{lab}_precision'] = m['coverage']['precision']
+                lab_mean_map = sum(m['comprehensive']['map'] for m in lab_metrics.values()) / len(lab_metrics)
+                dance_wandb_dict['dance_lab/mean_map'] = lab_mean_map
+                print(f"Epoch {epoch+1}/{config['train']['epochs']} | Dance mAP per lab: "
+                      + " | ".join(f"{lab} {m['comprehensive']['map']:.4f}" for lab, m in lab_metrics.items())
+                      + f" | lab average {lab_mean_map:.4f}")
 
             wl_cfg = config['eval']['window_level']
             if wl_cfg.get('enabled', True):

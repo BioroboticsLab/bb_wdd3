@@ -1,0 +1,31 @@
+recording,waggle_run_id,issue,action,certainty,note
+T1-D1-B3-V5-C,,position,undecided,likely,"waggles there but not at the right location, timing right; maybe the bug Tim fixed"
+T1-D1-B9-V2-C,1,camera,exclude,sure,camera moving
+T1-D2-B4-V5-E,1,camera,exclude,sure,camera moving
+T1-D2-B5-V1-E,1,camera,exclude,sure,camera moving
+T1-D2-B5-V4-E,1,no_waggle,exclude,sure,"not a run, no waggle"
+T1-D2-B5-V4-E,2,camera,exclude,sure,moving camera
+T1-D2-B6-V1-E,1,no_waggle,exclude,sure,not a run
+T1-D2-B6-V5-E,10,too_long,undecided,sure,"much longer than the waggle; maybe leave, other runs likely the same"
+T1-D2-B6-V8-E,1,camera,exclude,sure,moving camera
+T1-D2-B7-V1-E,1,camera,keep,maybe,camera moves but tracks the bee well; maybe include
+T1-D3-B2-V8-E,1,cut_off,exclude,likely,dance hardly visible at the border of the recording
+T1-D3-B3-V1-E,1,camera,exclude,sure,"a lot of camera movement, no waggle at the annotation"
+T1-D3-B3-V5-E,1,camera,exclude,sure,a lot of camera movement
+T1-D3-B6-V8-E,1,camera,exclude,likely,"a lot of camera motion, maybe exclude"
+T1-D3-B6-V9-E,1,camera,exclude,likely,a lot of camera motion (user wrote T1-D3-B6-V9)
+T1-D3-B8-V4-E,1,position,undecided,likely,position weird; same problem Tim fixed?
+T1-D3-B8-V4-E,2,position,undecided,likely,strange
+T1-D3-B8-V4-E,3,position,undecided,likely,same problem
+T1-D3-B8-V7-E,1,cut_off,exclude,likely,"at the border, only the head visible; maybe exclude"
+T1-D3-B8-V8-E,2,camera,exclude,likely,"camera moves, position drifts too much; remove"
+T1-D3-B9-V6-E,1,no_waggle,exclude,likely,I do not think that is a run
+T10-D1-B76-V4-C,1,no_waggle,exclude,likely,only a tilt of the body while the bee turns
+T10-D1-B76-V5-C,1,no_waggle,exclude,likely,not a waggle either
+T10-D1-B80-V3-C,1,cut_off,exclude,likely,"too occluded, only part of the bee visible at the edge"
+T10-D1-B80-V4-C,1,no_waggle,exclude,likely,not a waggle
+T10-D1-B81-V3-C,1,no_waggle,exclude,likely,bee just turning a little
+T10-D2-B80-V1-E,1,no_waggle,exclude,sure,not a waggle
+T10-D2-B80-V1-E,2,no_waggle,exclude,sure,not a waggle
+T11-D2-B82-V3-C,2,no_waggle,exclude,sure,not a waggle run
+T12-D1-B83-V4-E,2,camera,exclude,sure,"camera moves a lot, drifts, not tracking the bee"

@@ -40,7 +40,9 @@ def train(model, device, optimizer, yolocriterion, scheduler, train_loader, epoc
 
         with torch.amp.autocast(device_type="cuda", dtype=torch.float16):
             outputs = model(inputs)
-            total_loss_batch, obj_loss, no_obj_loss, position_loss, direction_loss, temporal_loss = yolocriterion(outputs, targets)
+            # "fade_radius" is only in the batch when the dataset was built with fading (WaggleDetectionLossYolo)
+            extra = {'fade_radius': batch['fade_radius']} if 'fade_radius' in batch else {}
+            total_loss_batch, obj_loss, no_obj_loss, position_loss, direction_loss, temporal_loss = yolocriterion(outputs, targets, **extra)
 
         # backward every batch, gradients just pile up in .grad since we
         # don't zero them yet. Only step the optimizer every `accumulate` batches.

@@ -472,8 +472,10 @@ class WaggleAugmentations:
 
         aug_info = []
         H, W = self.height, self.width
+        # the same geometry as one matrix, so other points in the crop can follow (src/data/dancers.py)
+        matrix, zoom = np.eye(3), 1.0
 
-        # Geometric transforms (change pixel positions) 
+        # Geometric transforms (change pixel positions)
         # Apply in logical order: Scale -> Translate -> Rotate -> Flips
         # Because they're not commutative, order matters
         
@@ -520,7 +522,9 @@ class WaggleAugmentations:
 
             # Update coordinates
             cx, cy = W / 2.0, H / 2.0
-            
+            matrix = np.array([[scale, 0, cx * (1 - scale)], [0, scale, cy * (1 - scale)], [0, 0, 1]]) @ matrix
+            zoom = scale
+
             if scale < 1.0:
                 # Zooming out: coordinates move toward center
                 x = cx + (x - cx) * scale
@@ -572,6 +576,7 @@ class WaggleAugmentations:
             frames = translated_frames
             
             # Update coordinates (simple addition for translation)
+            matrix = np.array([[1, 0, tx], [0, 1, ty], [0, 0, 1]]) @ matrix
             x = x + tx
             y = y + ty
             
@@ -609,6 +614,7 @@ class WaggleAugmentations:
             frames = rotated_frames
             
             # Rotate point using the SAME rotation matrix
+            matrix = np.vstack([rotation_matrix, [0, 0, 1]]) @ matrix
             point = np.array([x, y, 1.0])  # Homogeneous coordinates
             rotated_point = rotation_matrix @ point
             x, y = rotated_point[0], rotated_point[1]
@@ -632,6 +638,7 @@ class WaggleAugmentations:
         # Should be fourth: simple coordinate flip after other transformations
         if random.random() < self.prob_flip_h:
             frames = [F.hflip(f) for f in frames]
+            matrix = np.array([[-1, 0, W - 1], [0, 1, 0], [0, 0, 1]]) @ matrix
             x = W - 1 - x
             dir_x = -dir_x
             aug_info.append("Horizontal_Flip")
@@ -639,6 +646,7 @@ class WaggleAugmentations:
         #  Vertical flip 
         if random.random() < self.prob_flip_v:
             frames = [F.vflip(f) for f in frames]
+            matrix = np.array([[1, 0, 0], [0, -1, H - 1], [0, 0, 1]]) @ matrix
             y = H - 1 - y
             dir_y = -dir_y
             aug_info.append("Vertical_Flip")
@@ -701,6 +709,8 @@ class WaggleAugmentations:
         target["y"] = y
         target["dir_x"] = dir_x
         target["dir_y"] = dir_y
+        target["matrix"] = matrix
+        target["scale"] = zoom
 
         if self.debug:
             print(f"Augmentations: {', '.join(aug_info) if aug_info else 'none'}")

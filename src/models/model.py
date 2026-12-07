@@ -5,6 +5,39 @@ from torchvision.models.video import r2plus1d_18
 from torch.utils.checkpoint import checkpoint
 
 from src.models.temporal import Soft_Temporal_Pool
+from src.models.gelan_neck import GELANPAN3D, SPPELAN3D
+
+
+class TopDownNeck(nn.Module):
+    """
+    FPN-style top-down neck (Lin et al. 2017, here in 3D). Adds what layer4 sees (wider context) to the
+    finer layer3 features. The output has the same shape as layer3, so the heads stay unchanged.
+
+    Same building block as the heads: conv without bias -> GroupNorm -> SiLU.
+    """
+
+    def __init__(self, low_channels: int = 256, high_channels: int = 512):
+        super().__init__()
+        self.lateral = self._block(low_channels, low_channels)     # layer3
+        self.reduce = self._block(high_channels, low_channels)     # layer4, 512 -> 256
+        # depthwise separable 3x3x3 to smooth the merged map, like _depthwise_block in the heads
+        self.smooth = nn.Sequential(
+            self._block(low_channels, low_channels, kernel_size=3, groups=low_channels),
+            self._block(low_channels, low_channels),
+        )
+
+    @staticmethod
+    def _block(in_channels: int, out_channels: int, kernel_size: int = 1, groups: int = 1) -> nn.Sequential:
+        return nn.Sequential(
+            nn.Conv3d(in_channels, out_channels, kernel_size, padding=kernel_size // 2, groups=groups, bias=False),
+            nn.GroupNorm(16, out_channels),
+            nn.SiLU(inplace=True)
+        )
+
+    def forward(self, low: torch.Tensor, high: torch.Tensor) -> torch.Tensor:
+        # low: (B, 256, 4, 28, 28)  high: (B, 512, 2, 14, 14)
+        top = F.interpolate(self.reduce(high), size=low.shape[2:], mode='nearest')
+        return self.smooth(self.lateral(low) + top)
 
 
 class R2Plus1D_YOLO_MultiHead(nn.Module):
@@ -47,6 +80,10 @@ class R2Plus1D_YOLO_MultiHead(nn.Module):
         cross_attention: bool = False,
         transformer_layers: int = 4,
         transformer_heads: int = 4,
+        neck: bool = False,
+        neck_type: str = 'fpn',
+        sppelan: bool = False,
+        temporal_pos_encoding: bool = False,
     ):
         if self_attention and cross_attention:
             raise ValueError(
@@ -69,6 +106,22 @@ class R2Plus1D_YOLO_MultiHead(nn.Module):
         # Backbone: R(2+1)D-18 without final classification layers
         base_r2p1d = r2plus1d_18(pretrained=pretrained)
         self.backbone = nn.Sequential(*list(base_r2p1d.children())[:-3])
+
+        # Optional: also run layer4 and merge it back into the layer3 features (still a 28x28 grid)
+        # neck_type 'fpn' = TopDownNeck, 'gelan_pan' = YOLOv9-style path aggregation over layer2-4 (3D).
+        # sppelan adds spatio-temporal pyramid pooling on layer4, before the neck.
+        if neck_type not in ('fpn', 'gelan_pan'):
+            raise ValueError(f"unknown neck_type {neck_type!r}, use 'fpn' or 'gelan_pan'")
+        if sppelan and not neck:
+            raise ValueError("sppelan works on layer4, it needs neck: true")
+        self.use_neck = neck
+        self.neck_type = neck_type
+        self.use_sppelan = sppelan
+        if neck:
+            self.layer4 = base_r2p1d.layer4
+            if sppelan:
+                self.sppelan = SPPELAN3D(512, 512, 256)
+            self.neck = TopDownNeck(256, 512) if neck_type == 'fpn' else GELANPAN3D()
 
         # Mode baseline 3D conv: 3D-conv heads no attention effectively baseline model
         if not self_attention and not cross_attention:
@@ -178,6 +231,18 @@ class R2Plus1D_YOLO_MultiHead(nn.Module):
 
         self._initialize_weights()
 
+        # Optional learned encoding of the time step, added before each head's transformer, so the
+        # attention can tell the steps apart. Created after the other weights are initialised, so with
+        # the same seed everything else starts identical to the model without it.
+        self.use_temporal_pos = temporal_pos_encoding
+        if temporal_pos_encoding:
+            if not (self_attention or cross_attention):
+                raise ValueError("temporal_pos_encoding needs the transformer heads")
+            for head in ("spatial", "direction", "temporal"):
+                pos = nn.Parameter(torch.zeros(1, 4, 256))      # (1, time steps of the features, channels)
+                nn.init.trunc_normal_(pos, std=0.02)
+                setattr(self, f"{head}_time_pos", pos)
+
     # Builder helpers
     def _conv3d_proj(self, channels: int) -> nn.Sequential:
         """1 x 1 x 1 Conv3d projection with GroupNorm + ReLU."""
@@ -228,9 +293,9 @@ class R2Plus1D_YOLO_MultiHead(nn.Module):
 
     def _initialize_weights(self):
         """Kaiming init for conv layers; special small-weight init for final detection convs."""
-        # leave the pretrained backbone alone, otherwise its Kinetics weights are overwritten
+        # leave the pretrained backbone (and layer4) alone, otherwise the Kinetics weights are overwritten
         modules = [m for name, child in self.named_children()
-                   if not (self.pretrained and name == 'backbone')
+                   if not (self.pretrained and name in ('backbone', 'layer4'))
                    for m in child.modules()]
         for m in modules:
             if isinstance(m, (nn.Conv2d, nn.Conv3d)):
@@ -256,7 +321,7 @@ class R2Plus1D_YOLO_MultiHead(nn.Module):
             spatial_final.bias.data[0] = -4.6
 
     # Attention helper func
-    def _run_self_attention(self, backbone_feat, proj, transformer):
+    def _run_self_attention(self, backbone_feat, proj, transformer, time_pos=None):
         """
         Project -> reshape -> self-attention -> return (sequence, mean-pooled spatial map).
 
@@ -273,10 +338,18 @@ class R2Plus1D_YOLO_MultiHead(nn.Module):
         feat = proj(backbone_feat) # (B, C, T, H, W)
         feat = feat.permute(0, 3, 4, 2, 1) # (B, H, W, T, C)
         feat = feat.reshape(B * H * W, T, C) # (B*H*W, T, C)
+        if time_pos is not None:
+            feat = feat + time_pos                # same encoding for every grid cell
         attended = transformer(feat) # (B*H*W, T, C)
         pooled = attended.mean(dim=1) # (B*H*W, C)
         pooled = pooled.view(B, H, W, C).permute(0, 3, 1, 2) # (B, C, H, W)
         return attended, pooled
+
+    def _run(self, module, x):
+        """Run a backbone part, with gradient checkpointing if it is switched on."""
+        if self.use_gradient_checkpointing and self.training:
+            return torch.utils.checkpoint.checkpoint(module, x, use_reentrant=False)
+        return module(x)
 
     # Forward pass
     def forward(self, x: torch.Tensor) -> torch.Tensor:
@@ -291,12 +364,21 @@ class R2Plus1D_YOLO_MultiHead(nn.Module):
             Last dim: [confidence, x, y, dir_x, dir_y, t_start, t_end]
         """
         # Backbone
-        if self.use_gradient_checkpointing and self.training:
-            backbone_feat = torch.utils.checkpoint.checkpoint(
-                self.backbone, x, use_reentrant=False
-            )
+        use_pan = self.use_neck and self.neck_type == 'gelan_pan'
+        if use_pan:
+            low_feat = self._run(self.backbone[:3], x)             # stem, layer1, layer2
+            backbone_feat = self._run(self.backbone[3], low_feat)  # layer3
         else:
-            backbone_feat = self.backbone(x)
+            backbone_feat = self._run(self.backbone, x)
+
+        if self.use_neck:
+            high_feat = self._run(self.layer4, backbone_feat)
+            if self.use_sppelan:
+                high_feat = self.sppelan(high_feat)
+            if use_pan:
+                backbone_feat = self.neck(low_feat, backbone_feat, high_feat)
+            else:
+                backbone_feat = self.neck(backbone_feat, high_feat)
 
         # Mode Baseline Model: 3D-conv
         if not self.use_self_attention and not self.use_cross_attention:
@@ -316,17 +398,20 @@ class R2Plus1D_YOLO_MultiHead(nn.Module):
             B, C, T, H, W = backbone_feat.shape
 
             _, spatial_pooled = self._run_self_attention(
-                backbone_feat, self.spatial_temporal_proj, self.spatial_transformer
+                backbone_feat, self.spatial_temporal_proj, self.spatial_transformer,
+                self.spatial_time_pos if self.use_temporal_pos else None
             )
             spatial_output = self.spatial_head(spatial_pooled)
 
             _, direction_pooled = self._run_self_attention(
-                backbone_feat, self.direction_temporal_proj, self.direction_transformer
+                backbone_feat, self.direction_temporal_proj, self.direction_transformer,
+                self.direction_time_pos if self.use_temporal_pos else None
             )
             direction_output = self.direction_head(direction_pooled)
 
             _, temporal_pooled = self._run_self_attention(
-                backbone_feat, self.temporal_temporal_proj, self.temporal_transformer
+                backbone_feat, self.temporal_temporal_proj, self.temporal_transformer,
+                self.temporal_time_pos if self.use_temporal_pos else None
             )
             temporal_output = self.temporal_head(temporal_pooled)
 
@@ -336,13 +421,15 @@ class R2Plus1D_YOLO_MultiHead(nn.Module):
 
             # Spatial head: self-attention; keep sequence for cross-attn
             spatial_seq, spatial_pooled = self._run_self_attention(
-                backbone_feat, self.spatial_temporal_proj, self.spatial_transformer
+                backbone_feat, self.spatial_temporal_proj, self.spatial_transformer,
+                self.spatial_time_pos if self.use_temporal_pos else None
             )
             spatial_output = self.spatial_head(spatial_pooled)
 
             # Direction head: independent self-attention
             _, direction_pooled = self._run_self_attention(
-                backbone_feat, self.direction_temporal_proj, self.direction_transformer
+                backbone_feat, self.direction_temporal_proj, self.direction_transformer,
+                self.direction_time_pos if self.use_temporal_pos else None
             )
             direction_output = self.direction_head(direction_pooled)
 
@@ -350,6 +437,8 @@ class R2Plus1D_YOLO_MultiHead(nn.Module):
             temporal_feat = self.temporal_temporal_proj(backbone_feat) # (B, C, T, H, W)
             temporal_feat = temporal_feat.permute(0, 3, 4, 2, 1) # (B, H, W, T, C)
             temporal_feat = temporal_feat.reshape(B * H * W, T, C) # (B*H*W, T, C)
+            if self.use_temporal_pos:
+                temporal_feat = temporal_feat + self.temporal_time_pos
 
             # Self-attention over temporal sequence
             temporal_self_out = self.temporal_self_transformer(temporal_feat)  # (B*H*W, T, C)

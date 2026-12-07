@@ -16,18 +16,18 @@ from sklearn.cluster import DBSCAN
 from scipy.optimize import linear_sum_assignment
 from tqdm import tqdm
 
-# Bee length as a fraction of frame width, per lab -- from the comb-cell
-# annotator (src/data/combcell_annotator/, output/projected_summary.csv),
-# using each lab's measured comb-cell diameter and the width~1x/length~2x
-# body-ratio approximation (see combcell_annotator/docs.txt for caveats).
-# Constant across resolution tiers within a lab by construction (multi-res
-# tiers are the same footage re-encoded, not a different field of view) --
-# so this only needs a per-lab entry, not per-resolution.
+# Bee length as a fraction of frame width, per lab, taken as 2 comb cells.
+# Same for all resolution copies of a lab (same footage, re-encoded).
+# berlin, bristol, sharoni: from the comb cell spacing in one frame each
+# (2026-12-05): 60 px at 2304, 38 px at 1920, 48 px at 1224 wide.
+# Before that 0.0224, 0.0148, 0.0330 (drawn cell circles, too small); scores
+# computed before this date used the old values.
+# nieh: still from the drawn circles (src/data/combcell_annotator/).
 BEE_LENGTH_FRACTION = {
-    "berlin": 0.0224,
+    "berlin": 60 / 2304,
     "nieh": 0.0775,
-    "sharoni": 0.0330,
-    "bristol": 0.0148,
+    "sharoni": 48 / 1224,
+    "bristol": 38 / 1920,
 }
 
 
@@ -911,6 +911,21 @@ def compute_dance_level_metrics(
             'n_predicted_runs': total_preds,
             'n_matched': n_detected,
         },
+    }
+
+
+def compute_per_lab_dance_metrics(predicted_runs, gt_dances, gt_video_resolutions, **kwargs):
+    """compute_dance_level_metrics once per lab, on that lab's videos only, with the same settings.
+
+    Returns {lab name: metrics dict}. Labs come from lab_source() of the videos that have true dances.
+    """
+    labs = sorted({lab_source(v) for v in gt_dances})
+    return {
+        lab: compute_dance_level_metrics(
+            {v: runs for v, runs in predicted_runs.items() if lab_source(v) == lab},
+            {v: dances for v, dances in gt_dances.items() if lab_source(v) == lab},
+            gt_video_resolutions, **kwargs)
+        for lab in labs
     }
 
 

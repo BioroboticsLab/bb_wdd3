@@ -1,0 +1,8 @@
+recording,waggle_run_id,split,reason
+C_2026-04-28_10-38-00-00.03.59.839-00.04.11.672-seg4,15,train,positions leave the video
+C_2026-04-28_10-38-00-00.02.45.906-00.03.11.032-seg2,8,train,no direction annotated
+B_bristol2026_18,52,train,track moves 13.6 bee lengths in 0.7 s
+B_bristol2026_18,17,train,track moves 12.2 bee lengths in 2.2 s
+B_bristol2026_18,37,train,track moves 7.7 bee lengths in 0.9 s
+B_bristol2026_11,49,train,track moves 7.4 bee lengths in 0.5 s
+B_bristol2026_23,7,train,track moves 5.2 bee lengths in 0.4 s

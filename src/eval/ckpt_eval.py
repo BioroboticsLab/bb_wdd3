@@ -68,15 +68,10 @@ def main(args):
     data = pd.read_csv(config['data']['annotations'])
     full_data_size = len(data)
 
-    # Stratified video-level split (stem-based to prevent info-leak between variants)
-    from src.utils.video_utils import train_val_split_videos
-    train_videos, _ = train_val_split_videos(
-        data['video_name'].unique(),
-        train_ratio=config['data']['train_ratio'],
-        seed=SEED
-    )
-    
-    test_df  = data[~data['video_name'].isin(train_videos)].reset_index(drop=True)
+    # same test set as main.py: the saved split (data.split_file) if the config has one, else the seeded random split;
+    # also drops the names that data.same_video moves to training
+    from src.data.dataframes import prepare_dataframes
+    _, test_df, _ = prepare_dataframes(config, data, SEED)
 
     if args.exclude_sharoni:
         n_before = test_df['video_name'].nunique()

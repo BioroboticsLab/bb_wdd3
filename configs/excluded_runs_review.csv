@@ -1,0 +1,241 @@
+recording,waggle_run_id,split,reason
+C_2026-04-28_10-38-00-00.03.59.839-00.04.11.672-seg4,15,train,positions leave the video
+C_2026-04-28_10-38-00-00.02.45.906-00.03.11.032-seg2,8,train,no direction annotated
+B_bristol2026_18,52,train,track moves 13.6 bee lengths in 0.7 s
+B_bristol2026_18,17,train,track moves 12.2 bee lengths in 2.2 s
+B_bristol2026_18,37,train,track moves 7.7 bee lengths in 0.9 s
+B_bristol2026_11,49,train,track moves 7.4 bee lengths in 0.5 s
+B_bristol2026_23,7,train,track moves 5.2 bee lengths in 0.4 s
+T1-D1-B3-V5-C,1,train,review 2026-12-07: position
+T1-D1-B3-V5-C,2,train,review 2026-12-07: position
+T1-D1-B3-V5-C,3,train,review 2026-12-07: position
+T1-D1-B3-V5-C,4,train,review 2026-12-07: position
+T1-D1-B3-V5-C,5,train,review 2026-12-07: position
+T1-D1-B3-V5-C,6,train,review 2026-12-07: position
+T1-D1-B3-V5-C,7,train,review 2026-12-07: position
+T1-D1-B3-V5-C,8,train,review 2026-12-07: position
+T1-D1-B9-V2-C,1,train,review 2026-12-07: camera
+T1-D2-B4-V5-E,1,train,review 2026-12-07: camera
+T1-D2-B5-V1-E,1,train,review 2026-12-07: camera
+T1-D2-B5-V4-E,1,train,review 2026-12-07: no_waggle
+T1-D2-B5-V4-E,2,train,review 2026-12-07: camera
+T1-D2-B6-V1-E,1,train,review 2026-12-07: no_waggle
+T1-D2-B6-V8-E,1,train,review 2026-12-07: camera
+T1-D3-B2-V8-E,1,train,review 2026-12-07: cut_off
+T1-D3-B3-V1-E,1,train,review 2026-12-07: camera
+T1-D3-B3-V5-E,1,train,review 2026-12-07: camera
+T1-D3-B6-V8-E,1,train,review 2026-12-07: camera
+T1-D3-B6-V9-E,1,train,review 2026-12-07: camera
+T1-D3-B8-V4-E,1,train,review 2026-12-07: position
+T1-D3-B8-V4-E,2,train,review 2026-12-07: position
+T1-D3-B8-V4-E,3,train,review 2026-12-07: position
+T1-D3-B8-V7-E,1,train,review 2026-12-07: cut_off
+T1-D3-B8-V8-E,2,train,review 2026-12-07: camera
+T1-D3-B9-V6-E,1,train,review 2026-12-07: no_waggle
+T10-D1-B76-V4-C,1,train,review 2026-12-07: no_waggle
+T10-D1-B76-V5-C,1,train,review 2026-12-07: no_waggle
+T10-D1-B80-V3-C,1,train,review 2026-12-07: cut_off
+T10-D1-B80-V4-C,1,train,review 2026-12-07: no_waggle
+T10-D1-B81-V3-C,1,train,review 2026-12-07: no_waggle
+T10-D2-B80-V1-E,1,train,review 2026-12-07: no_waggle
+T10-D2-B80-V1-E,2,train,review 2026-12-07: no_waggle
+T11-D2-B82-V3-C,2,train,review 2026-12-07: no_waggle
+T12-D1-B83-V4-E,2,train,review 2026-12-07: camera
+T6-D1-B40-V7-C,15,train,"review 2026-12-07: position, timing"
+T6-D1-B40-V7-C,16,train,"review 2026-12-07: position, timing"
+T6-D1-B40-V7-C,17,train,"review 2026-12-07: position, timing"
+T6-D1-B40-V7-C,18,train,"review 2026-12-07: position, timing"
+T6-D1-B40-V7-C,19,train,"review 2026-12-07: position, timing"
+T6-D1-B40-V7-C,20,train,"review 2026-12-07: position, timing"
+T6-D1-B40-V7-C,21,train,"review 2026-12-07: position, timing"
+T6-D1-B40-V7-C,22,train,"review 2026-12-07: position, timing"
+T6-D1-B40-V7-C,23,train,"review 2026-12-07: position, timing"
+T6-D1-B40-V7-C,24,train,"review 2026-12-07: position, timing"
+T6-D1-B40-V7-C,25,train,"review 2026-12-07: position, timing"
+T6-D1-B40-V7-C,26,train,"review 2026-12-07: position, timing"
+T6-D1-B40-V7-C,27,train,"review 2026-12-07: position, timing"
+T6-D1-B40-V7-C,28,train,"review 2026-12-07: position, timing"
+T6-D1-B40-V7-C,29,train,"review 2026-12-07: position, timing"
+T6-D1-B40-V7-C,30,train,"review 2026-12-07: position, timing"
+T6-D1-B40-V7-C,31,train,"review 2026-12-07: position, timing"
+T6-D1-B40-V7-C,32,train,"review 2026-12-07: position, timing"
+T6-D1-B40-V7-C,33,train,"review 2026-12-07: position, timing"
+T6-D1-B40-V7-C,34,train,"review 2026-12-07: position, timing"
+T6-D1-B40-V7-C,35,train,"review 2026-12-07: position, timing"
+T8-D1-B50-V10-E,1,train,"review 2026-12-07: camera, position"
+T8-D1-B50-V10-E,2,train,"review 2026-12-07: camera, position"
+T8-D1-B50-V10-E,3,train,"review 2026-12-07: camera, position"
+T8-D1-B50-V10-E,4,train,"review 2026-12-07: camera, position"
+T8-D1-B50-V12-E,1,train,review 2026-12-07: position
+T8-D1-B50-V12-E,2,train,review 2026-12-07: position
+T8-D1-B50-V12-E,3,train,review 2026-12-07: position
+T8-D1-B50-V12-E,4,train,review 2026-12-07: position
+T8-D1-B50-V12-E,5,train,review 2026-12-07: position
+T8-D1-B50-V12-E,6,train,review 2026-12-07: position
+T8-D1-B50-V12-E,7,train,review 2026-12-07: position
+T8-D1-B50-V12-E,8,train,review 2026-12-07: position
+T8-D1-B50-V2-E,4,train,"review 2026-12-07: position, timing"
+T8-D1-B50-V2-E,5,train,"review 2026-12-07: position, timing"
+T8-D1-B50-V2-E,6,train,"review 2026-12-07: position, timing"
+T8-D1-B50-V2-E,7,train,"review 2026-12-07: position, timing"
+T8-D1-B50-V3-E,1,train,review 2026-12-07: position
+T8-D1-B50-V3-E,2,train,review 2026-12-07: position
+T8-D1-B50-V3-E,3,train,review 2026-12-07: position
+T8-D1-B50-V3-E,4,train,review 2026-12-07: position
+T8-D1-B50-V3-E,5,train,review 2026-12-07: position
+T8-D1-B50-V3-E,6,train,review 2026-12-07: position
+T8-D1-B50-V3-E,7,train,review 2026-12-07: position
+T8-D1-B50-V3-E,8,train,review 2026-12-07: position
+T8-D1-B50-V3-E,9,train,review 2026-12-07: position
+T8-D1-B50-V3-E,10,train,review 2026-12-07: position
+T8-D1-B50-V3-E,11,train,review 2026-12-07: position
+T8-D1-B50-V3-E,12,train,review 2026-12-07: position
+T8-D1-B50-V3-E,13,train,review 2026-12-07: position
+T8-D1-B50-V3-E,14,train,review 2026-12-07: position
+T8-D1-B50-V3-E,15,train,review 2026-12-07: position
+T8-D1-B50-V3-E,16,train,review 2026-12-07: position
+T8-D1-B50-V3-E,17,train,review 2026-12-07: position
+T8-D1-B50-V3-E,18,train,review 2026-12-07: position
+T8-D1-B50-V3-E,19,train,review 2026-12-07: position
+T8-D1-B50-V3-E,20,train,review 2026-12-07: position
+T8-D1-B50-V3-E,21,train,review 2026-12-07: position
+T8-D1-B50-V4-E,2,train,"review 2026-12-07: position, timing"
+T8-D1-B50-V4-E,3,train,"review 2026-12-07: position, timing"
+T8-D1-B50-V4-E,4,train,"review 2026-12-07: position, timing"
+T8-D1-B50-V4-E,5,train,"review 2026-12-07: position, timing"
+T8-D1-B50-V4-E,6,train,"review 2026-12-07: position, timing"
+T8-D1-B50-V4-E,7,train,"review 2026-12-07: position, timing"
+T8-D1-B50-V4-E,8,train,"review 2026-12-07: position, timing"
+T8-D1-B50-V4-E,9,train,"review 2026-12-07: position, timing"
+T8-D1-B50-V4-E,10,train,"review 2026-12-07: position, timing"
+T8-D1-B50-V4-E,11,train,"review 2026-12-07: position, timing"
+T8-D1-B50-V4-E,12,train,"review 2026-12-07: position, timing"
+T8-D1-B50-V4-E,13,train,"review 2026-12-07: position, timing"
+T8-D1-B50-V4-E,14,train,"review 2026-12-07: position, timing"
+T8-D1-B50-V4-E,15,train,"review 2026-12-07: position, timing"
+T8-D1-B50-V4-E,16,train,"review 2026-12-07: position, timing"
+T8-D1-B50-V4-E,17,train,"review 2026-12-07: position, timing"
+T8-D1-B50-V4-E,18,train,"review 2026-12-07: position, timing"
+T8-D1-B50-V4-E,19,train,"review 2026-12-07: position, timing"
+T8-D1-B50-V5-E,1,train,"review 2026-12-07: position, timing"
+T8-D1-B50-V5-E,2,train,"review 2026-12-07: position, timing"
+T8-D1-B50-V5-E,3,train,"review 2026-12-07: position, timing"
+T8-D1-B50-V5-E,4,train,"review 2026-12-07: position, timing"
+T8-D1-B50-V5-E,5,train,"review 2026-12-07: position, timing"
+T8-D1-B50-V5-E,6,train,"review 2026-12-07: position, timing"
+T8-D1-B50-V5-E,7,train,"review 2026-12-07: position, timing"
+T8-D1-B50-V5-E,8,train,"review 2026-12-07: position, timing"
+T8-D1-B50-V5-E,9,train,"review 2026-12-07: position, timing"
+T8-D1-B50-V5-E,10,train,"review 2026-12-07: position, timing"
+T8-D1-B50-V5-E,11,train,"review 2026-12-07: position, timing"
+T8-D1-B50-V5-E,12,train,"review 2026-12-07: position, timing"
+T8-D1-B50-V5-E,13,train,"review 2026-12-07: position, timing"
+T8-D1-B50-V5-E,14,train,"review 2026-12-07: position, timing"
+T8-D1-B50-V5-E,15,train,"review 2026-12-07: position, timing"
+T8-D1-B50-V5-E,16,train,"review 2026-12-07: position, timing"
+T8-D1-B50-V6-E,1,train,"review 2026-12-07: position, timing"
+T8-D1-B50-V6-E,2,train,"review 2026-12-07: position, timing"
+T8-D1-B50-V6-E,3,train,"review 2026-12-07: position, timing"
+T8-D1-B50-V6-E,4,train,"review 2026-12-07: position, timing"
+T8-D1-B50-V6-E,5,train,"review 2026-12-07: position, timing"
+T8-D1-B50-V6-E,6,train,"review 2026-12-07: position, timing"
+T8-D1-B50-V6-E,7,train,"review 2026-12-07: position, timing"
+T8-D1-B50-V6-E,8,train,"review 2026-12-07: position, timing"
+T8-D1-B50-V6-E,9,train,"review 2026-12-07: position, timing"
+T8-D1-B50-V6-E,10,train,"review 2026-12-07: position, timing"
+T8-D1-B50-V6-E,11,train,"review 2026-12-07: position, timing"
+T8-D1-B50-V6-E,12,train,"review 2026-12-07: position, timing"
+T8-D1-B50-V6-E,13,train,"review 2026-12-07: position, timing"
+T8-D1-B50-V6-E,14,train,"review 2026-12-07: position, timing"
+T8-D1-B50-V9-E,1,train,review 2026-12-07: position
+T8-D1-B50-V9-E,2,train,review 2026-12-07: position
+T8-D1-B50-V9-E,3,train,review 2026-12-07: position
+T8-D1-B50-V9-E,4,train,review 2026-12-07: position
+T8-D1-B50-V9-E,5,train,review 2026-12-07: position
+T8-D1-B50-V9-E,6,train,review 2026-12-07: position
+T8-D1-B51-V1-E,1,train,review 2026-12-07: camera
+T8-D1-B51-V6-E,1,train,review 2026-12-07: camera
+T8-D1-B52-V2-E,13,train,"review 2026-12-07: position, timing"
+T8-D1-B52-V2-E,14,train,"review 2026-12-07: position, timing"
+T8-D1-B52-V2-E,15,train,"review 2026-12-07: position, timing"
+T8-D1-B52-V2-E,16,train,"review 2026-12-07: position, timing"
+T8-D1-B52-V2-E,17,train,"review 2026-12-07: position, timing"
+T8-D1-B52-V3-E,1,train,"review 2026-12-07: camera, position"
+T8-D1-B52-V3-E,2,train,"review 2026-12-07: camera, position"
+T8-D1-B52-V3-E,3,train,"review 2026-12-07: camera, position"
+T8-D1-B52-V3-E,4,train,"review 2026-12-07: camera, position"
+T8-D1-B52-V3-E,5,train,"review 2026-12-07: camera, position"
+T8-D1-B52-V4-E,1,train,review 2026-12-07: position
+T8-D1-B52-V4-E,2,train,review 2026-12-07: position
+T8-D1-B52-V4-E,3,train,review 2026-12-07: position
+T8-D1-B52-V4-E,4,train,review 2026-12-07: position
+T8-D1-B52-V4-E,5,train,review 2026-12-07: position
+T8-D1-B52-V4-E,6,train,review 2026-12-07: position
+T8-D1-B53-V3-E,5,train,"review 2026-12-07: position, camera"
+T8-D1-B53-V3-E,6,train,"review 2026-12-07: position, camera"
+T8-D1-B53-V3-E,7,train,"review 2026-12-07: position, camera"
+T8-D1-B53-V3-E,8,train,"review 2026-12-07: position, camera"
+T8-D1-B53-V3-E,9,train,"review 2026-12-07: position, camera"
+T8-D1-B53-V3-E,10,train,"review 2026-12-07: position, camera"
+T8-D1-B53-V3-E,11,train,"review 2026-12-07: position, camera"
+T8-D1-B53-V3-E,12,train,"review 2026-12-07: position, camera"
+T8-D1-B53-V3-E,13,train,"review 2026-12-07: position, camera"
+T8-D1-B53-V3-E,14,train,"review 2026-12-07: position, camera"
+T8-D1-B53-V3-E,15,train,"review 2026-12-07: position, camera"
+T8-D1-B53-V3-E,16,train,"review 2026-12-07: position, camera"
+T8-D1-B53-V3-E,17,train,"review 2026-12-07: position, camera"
+T8-D1-B53-V3-E,18,train,"review 2026-12-07: position, camera"
+T8-D1-B53-V3-E,19,train,"review 2026-12-07: position, camera"
+T8-D1-B53-V3-E,20,train,"review 2026-12-07: position, camera"
+T8-D1-B53-V3-E,21,train,"review 2026-12-07: position, camera"
+T8-D1-B53-V3-E,22,train,"review 2026-12-07: position, camera"
+T8-D1-B53-V3-E,23,train,"review 2026-12-07: position, camera"
+T8-D1-B53-V3-E,24,train,"review 2026-12-07: position, camera"
+T8-D1-B53-V3-E,25,train,"review 2026-12-07: position, camera"
+T8-D1-B53-V3-E,26,train,"review 2026-12-07: position, camera"
+T8-D1-B53-V3-E,27,train,"review 2026-12-07: position, camera"
+T8-D1-B53-V3-E,28,train,"review 2026-12-07: position, camera"
+T8-D1-B53-V3-E,29,train,"review 2026-12-07: position, camera"
+T8-D1-B53-V3-E,30,train,"review 2026-12-07: position, camera"
+T8-D1-B53-V3-E,31,train,"review 2026-12-07: position, camera"
+T8-D1-B53-V5-E,3,train,review 2026-12-07: camera
+T8-D1-B55-V2-E,1,train,review 2026-12-07: position
+T8-D1-B55-V2-E,2,train,review 2026-12-07: position
+T8-D1-B55-V2-E,3,train,review 2026-12-07: position
+T8-D1-B55-V2-E,4,train,review 2026-12-07: position
+T8-D1-B55-V2-E,5,train,review 2026-12-07: position
+T8-D1-B55-V2-E,6,train,review 2026-12-07: position
+T8-D1-B55-V2-E,7,train,review 2026-12-07: position
+T8-D1-B55-V2-E,8,train,review 2026-12-07: position
+T8-D1-B55-V2-E,9,train,review 2026-12-07: position
+T8-D1-B55-V2-E,10,train,review 2026-12-07: position
+T8-D1-B55-V2-E,11,train,review 2026-12-07: position
+T8-D1-B56-V5-E,1,train,review 2026-12-07: camera
+T8-D1-B57-V1-E,1,train,review 2026-12-07: camera
+T8-D1-B57-V1-E,2,train,review 2026-12-07: camera
+T8-D1-B57-V5-E,1,train,"review 2026-12-07: camera, no waggle"
+T8-D1-B57-V5-E,2,train,"review 2026-12-07: camera, no waggle"
+T8-D1-B57-V8-E,1,train,review 2026-12-07: camera
+T8-D1-B57-V9-E,1,train,review 2026-12-07: camera
+T8-D1-B58-V3-E,1,train,"review 2026-12-07: position, no waggle"
+T8-D1-B59-V1-E,1,train,review 2026-12-07: camera
+T8-D1-B59-V9-E,1,train,review 2026-12-07: position
+T8-D1-B59-V9-E,2,train,review 2026-12-07: position
+T8-D3-B56-V11-C,1,train,review 2026-12-07: cut_off
+T8-D3-B56-V11-C,2,train,review 2026-12-07: cut_off
+T9-D1-B65-V14-C,1,train,"review 2026-12-07: position, timing"
+T9-D1-B65-V14-C,2,train,"review 2026-12-07: position, timing"
+T9-D1-B65-V14-C,3,train,"review 2026-12-07: position, timing"
+T9-D1-B65-V14-C,4,train,"review 2026-12-07: position, timing"
+T9-D1-B65-V14-C,5,train,"review 2026-12-07: position, timing"
+T9-D1-B65-V14-C,6,train,"review 2026-12-07: position, timing"
+T9-D1-B65-V14-C,7,train,"review 2026-12-07: position, timing"
+T9-D1-B65-V14-C,8,train,"review 2026-12-07: position, timing"
+T9-D1-B65-V14-C,9,train,"review 2026-12-07: position, timing"
+T9-D1-B65-V14-C,10,train,"review 2026-12-07: position, timing"
+T9-D1-B65-V14-C,11,train,"review 2026-12-07: position, timing"
+T9-D1-B65-V14-C,12,train,"review 2026-12-07: position, timing"
+T9-D1-B65-V14-C,13,train,"review 2026-12-07: position, timing"
+T9-D1-B65-V14-C,14,train,"review 2026-12-07: position, timing"
+T9-D1-B65-V14-C,15,train,"review 2026-12-07: position, timing"
+T9-D1-B65-V14-C,16,train,"review 2026-12-07: position, timing"

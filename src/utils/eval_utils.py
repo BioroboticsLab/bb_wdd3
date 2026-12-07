@@ -110,7 +110,8 @@ def yolo_to_img_space(
     window_size: int = 16,
     confidence_threshold: float = 0.001,
     original_size: tuple = (960, 540),
-    max_dets: int = 10
+    max_dets: int = 10,
+    peak_filter: bool = False
 ) -> List[List[Dict]]:
     all_detections = []
     batch_size, grid_size, _, _, _ = model_output.shape
@@ -119,13 +120,19 @@ def yolo_to_img_space(
         sample_detections = []
         window_start = all_starts[b]
         window_end = all_ends[b]
+        if peak_filter:
+            # keep a cell only if none of its 8 neighbours scores higher
+            scores = model_output[b, ..., 0].detach().cpu().float().permute(2, 0, 1)   # (det, g, g)
+            is_peak = (scores == torch.nn.functional.max_pool2d(scores[None], 3, stride=1, padding=1)[0])
 
         for i in range(grid_size):
             for j in range(grid_size):
                 for k in range(model_output.shape[3]):
+                    if peak_filter and not is_peak[k, i, j]:
+                        continue
                     detection = model_output[b, i, j, k].detach().cpu()
                     confidence = torch.sigmoid(detection[0]).item()
-                    
+
                     if confidence > confidence_threshold:
                         norm_x = detection[1].item()
                         norm_y = detection[2].item()
