@@ -269,6 +269,7 @@ def main(args):
                                     neck_type=config['model'].get('neck_type', 'fpn'),
                                     sppelan=config['model'].get('sppelan', False),
                                     temporal_pos_encoding=config['model'].get('temporal_pos_encoding', False),
+                                    norm=config['model'].get('norm', 'group'),  # 'batch' = size-invariant, issue #15
                                     max_detections_per_cell=config['model']['max_detections_per_cell'],
                                     grid_size=config['model']['grid_size'],
                                     transformer_heads=config['model']['transformer_heads'],

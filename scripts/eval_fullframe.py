@@ -217,6 +217,7 @@ def main():
         cross_attention=model_cfg["cross_attention"], dropout_rate=model_cfg["dropout"],
         neck=model_cfg.get("neck", False), neck_type=model_cfg.get("neck_type", "fpn"),
         sppelan=model_cfg.get("sppelan", False), temporal_pos_encoding=model_cfg.get("temporal_pos_encoding", False),
+        norm=model_cfg.get("norm", "group"),
         use_gradient_checkpointing=False)
     ck = torch.load(args.checkpoint, map_location="cpu", weights_only=False)
     model.load_state_dict(ck["model_state_dict"])
