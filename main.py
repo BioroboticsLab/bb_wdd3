@@ -433,7 +433,7 @@ def main(args):
 
         # Decide whether to compute expensive STD-mAP this epoch
         map_freq = config['eval'].get('map_freq', 1)
-        compute_map = (epoch % map_freq == 0) or (epoch == config['train']['epochs'] - 1)
+        compute_map = ((epoch + 1) % map_freq == 0) or (epoch == config['train']['epochs'] - 1)  # printed epochs 5, 10, ...
 
         test_metrics = None
         post_test_metrics = None
@@ -589,7 +589,7 @@ def main(args):
                     **dance_wandb_dict,
                     })
         else:
-            print(f"Epoch {epoch+1}/{config['train']['epochs']} | val_loss: {val_loss:.4f} (mAP skipped, next at epoch {((epoch // map_freq) + 1) * map_freq + 1})")
+            print(f"Epoch {epoch+1}/{config['train']['epochs']} | val_loss: {val_loss:.4f} (mAP skipped, next at epoch {min(((epoch + 1) // map_freq + 1) * map_freq, config['train']['epochs'])})")
             wandb.log({
                 'epoch': epoch + 1,
                 **train_log,

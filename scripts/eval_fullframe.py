@@ -65,6 +65,15 @@ def decode(output, starts, ends, height, width, window, threshold, max_dets):
     return result
 
 
+def keep_peaks(output):
+    """Peak filter as in eval_utils.yolo_to_img_space: a cell stays only if none of its 8 neighbours scores higher."""
+    out = output.detach().float().cpu().clone()                # (B, grid_h, grid_w, det, 7)
+    scores = out[..., 0].permute(0, 3, 1, 2)                   # (B, det, grid_h, grid_w)
+    peak = scores == F.max_pool2d(scores, 3, stride=1, padding=1)
+    out[..., 0] = torch.where(peak.permute(0, 2, 3, 1), out[..., 0], torch.full_like(out[..., 0], -1e4))
+    return out
+
+
 class FramePrep:
     """Same picture steps as the test transform, without the resize."""
 
@@ -174,6 +183,7 @@ def main():
     parser.add_argument("--stride", type=int, default=8, help="frames between two full-frame windows")
     parser.add_argument("--max_dets", type=int, default=100, help="detections kept per full-frame window")
     parser.add_argument("--max_frames", type=int, default=None, help="only the first frames (quick check)")
+    parser.add_argument("--peak_filter", choices=["on", "off"], default=None, help="omit to use eval.peak_filter of the config")
     args = parser.parse_args()
 
     with open(args.config) as f:
@@ -183,6 +193,8 @@ def main():
     model_cfg, data_cfg = config["model"], config["data"]
     window, size = data_cfg["window_size"], data_cfg["width"]
     threshold, crop_dets = config["eval"]["confidence_threshold"], config["eval"]["max_dets"]
+    peak_filter = config["eval"].get("peak_filter", False) if args.peak_filter is None else args.peak_filter == "on"
+    print(f"INFO peak filter {'on' if peak_filter else 'off'}", flush=True)
 
     _, test_df, _ = prepare_dataframes(config, pd.read_csv(data_cfg["annotations"]), SEED)
     candidates = sorted(v for v in test_df["video_name"].unique() if v.endswith(args.suffix))
@@ -247,6 +259,8 @@ def main():
     loader = DataLoader(Subset(dataset, rows.tolist()), batch_size=config["val"]["batch_size"],
                         collate_fn=TemporalWaggleCollator(), shuffle=False, num_workers=4)
     raw, _, c_starts, c_ends, c_names, _, c_res = get_preds_gt(model, loader, device)
+    if peak_filter:
+        raw = keep_peaks(raw)
     crop_preds = yolo_to_img_space_vectorized(raw, all_starts=c_starts, all_ends=c_ends, window_size=window,
                                               confidence_threshold=threshold, original_size=(size, size),
                                               max_dets=crop_dets)
@@ -287,6 +301,8 @@ def main():
                     out = model(clip)
                 torch.cuda.synchronize()
                 seconds.append(time.time() - t0)
+                if peak_filter:
+                    out = keep_peaks(out)
                 dets = decode(out, [start], [end], nh, nw, window, threshold, args.max_dets)[0]
                 for det in dets:                               # back to pixels of the original video
                     det["position"] = [det["position"][0] * w / nw, det["position"][1] * h / nh]

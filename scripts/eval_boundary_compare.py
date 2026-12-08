@@ -29,6 +29,7 @@ from src.utils.dance_eval import (average_overlapping_predictions, compute_crop_
                                   deduplicate_gt_dances, lab_source)
 from src.utils.eval_utils import get_preds_gt, yolo_to_img_space
 from src.utils.eval_utils_fast import yolo_to_img_space_vectorized
+from eval_fullframe import keep_peaks
 
 SEED = 42
 
@@ -90,6 +91,8 @@ def main():
                                     temporal_pos_encoding=model_cfg.get("temporal_pos_encoding", False))
 
     gt = deduplicate_gt_dances(test_df)
+    peak = config["eval"].get("peak_filter", False)          # same peak filter as the mAP logged in training
+    print(f"peak filter {'on' if peak else 'off'}", flush=True)
     decoder = None                       # chosen on the first chunk
     origins, video_res, video_fps = None, {}, {}
 
@@ -112,11 +115,16 @@ def main():
                       original_size=(data_cfg["width"], data_cfg["height"]), max_dets=config["eval"]["max_dets"])
             if decoder is None:          # use the fast decoder only if it matches the one training uses
                 n = min(320, len(raw))
-                match = same_detections(yolo_to_img_space(raw[:n], all_starts=c_starts[:n], all_ends=c_ends[:n], **kw),
-                                        yolo_to_img_space_vectorized(raw[:n], all_starts=c_starts[:n], all_ends=c_ends[:n], **kw))
+                slow = yolo_to_img_space(raw[:n], all_starts=c_starts[:n], all_ends=c_ends[:n], peak_filter=peak, **kw)
+                fast = yolo_to_img_space_vectorized(keep_peaks(raw[:n]) if peak else raw[:n],
+                                                    all_starts=c_starts[:n], all_ends=c_ends[:n], **kw)
+                match = same_detections(slow, fast)
                 decoder = yolo_to_img_space_vectorized if match else yolo_to_img_space
                 print(f"DECODER fast decoder matches the training one on {n} windows: {match}", flush=True)
-            preds += decoder(raw, all_starts=c_starts, all_ends=c_ends, **kw)
+            if decoder is yolo_to_img_space_vectorized:
+                preds += decoder(keep_peaks(raw) if peak else raw, all_starts=c_starts, all_ends=c_ends, **kw)
+            else:
+                preds += decoder(raw, all_starts=c_starts, all_ends=c_ends, peak_filter=peak, **kw)
             for store, values in zip(parts, (c_starts, c_ends, c_names, c_res)):
                 store.append(values)
             del raw
@@ -129,7 +137,13 @@ def main():
             for video, r in zip(names, res):
                 video_res[video] = r
                 if video not in video_fps:
-                    cap = cv2.VideoCapture(os.path.join(data_cfg["data_dir"], video))
+                    video_path = os.path.join(data_cfg["data_dir"], video)
+                    if not os.path.exists(video_path):      # removed duplicate: its twin has the same frame rate
+                        dup = pd.read_csv("configs/duplicate_videos.csv", dtype=str)
+                        twin = {**dict(zip(dup.recording, dup.same_as)), **dict(zip(dup.same_as, dup.recording))}
+                        name = video.rsplit("_", 2)[0]
+                        video_path = os.path.join(data_cfg["data_dir"], twin[name] + video[len(name):])
+                    cap = cv2.VideoCapture(video_path)
                     video_fps[video] = float(cap.get(cv2.CAP_PROP_FPS))
                     cap.release()
                     assert video_fps[video] > 0, f"could not read the frame rate of {video}"

@@ -167,12 +167,16 @@ def main(args):
                                         original_size=(config['data']['width'],
                                                        config['data']['height']))
 
+        # same peak filter as the mAP logged in training; --peak_filter overrides the config
+        peak_filter = config['eval'].get('peak_filter', False) if args.peak_filter is None else args.peak_filter == 'on'
+        print(f"Peak filter: {'on' if peak_filter else 'off'}")
         test_preds  = yolo_to_img_space(test_preds_raw, all_starts=test_all_starts, all_ends=test_all_ends,
                                         confidence_threshold=config['eval']['confidence_threshold'],
                                         window_size = config['data']['window_size'],
                                         original_size=(config['data']['width'],
                                                        config['data']['height']),
-                                                       max_dets=config['eval']['max_dets'])
+                                                       max_dets=config['eval']['max_dets'],
+                                                       peak_filter=peak_filter)
         
         # pass entire test preds but internaly fetches confidences at idx 0 only 
         # (see function for more detail)
@@ -370,6 +374,9 @@ def get_args():
 
     parser.add_argument("--config_path", type=str, default='./configs/config.yaml', help="Path to the config file.")
     parser.add_argument("--ckpt_path", type=str, default='./ckpt/best_model.pth', help="Path to the ckpt file.")
+    parser.add_argument("--peak_filter", choices=["on", "off"], default=None,
+                         help="keep a cell only if none of its 8 neighbours scores higher. "
+                              "Omit to use eval.peak_filter of the config.")
     parser.add_argument("--dance_max_dets", type=int, default=None,
                          help="Like COCOeval's maxDets: cap dance-level AP to the top-N "
                               "highest-confidence predicted runs per video. Omit for the "
