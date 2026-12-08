@@ -8,6 +8,24 @@ from src.models.temporal import Soft_Temporal_Pool
 from src.models.gelan_neck import GELANPAN3D, SPPELAN3D
 
 
+class BatchNorm(nn.modules.batchnorm._BatchNorm):
+    """BatchNorm for 2D and 3D feature maps alike, so it can stand in for any GroupNorm here.
+    At eval time it uses its running statistics, so a cell's output does not depend on the input size."""
+
+    def _check_input_dim(self, input):
+        if input.dim() not in (4, 5):
+            raise ValueError(f"expected a 4D or 5D input, got {input.dim()}D")
+
+
+def group_norm_to_batch_norm(module: nn.Module) -> None:
+    """Replace every GroupNorm inside module by a BatchNorm over the same channels."""
+    for name, child in module.named_children():
+        if isinstance(child, nn.GroupNorm):
+            setattr(module, name, BatchNorm(child.num_channels))
+        else:
+            group_norm_to_batch_norm(child)
+
+
 class TopDownNeck(nn.Module):
     """
     FPN-style top-down neck (Lin et al. 2017, here in 3D). Adds what layer4 sees (wider context) to the
@@ -84,7 +102,10 @@ class R2Plus1D_YOLO_MultiHead(nn.Module):
         neck_type: str = 'fpn',
         sppelan: bool = False,
         temporal_pos_encoding: bool = False,
+        norm: str = 'group',
     ):
+        if norm not in ('group', 'batch'):
+            raise ValueError(f"unknown norm {norm!r}, use 'group' or 'batch'")
         if self_attention and cross_attention:
             raise ValueError(
                 "self_attention and cross_attention cannot both be True. "
@@ -230,6 +251,12 @@ class R2Plus1D_YOLO_MultiHead(nn.Module):
             self.temporal_head = self._make_conv_head(256, 2, max_detections_per_cell, dropout_rate)
 
         self._initialize_weights()
+
+        # norm 'batch': BatchNorm instead of GroupNorm after the backbone. GroupNorm takes its statistics from
+        # the whole input, so a cell's output changes with the input size (224 crops vs full frames, issue #15).
+        # The backbone is BatchNorm already. Both start at weight 1, bias 0, so nothing else changes.
+        if norm == 'batch':
+            group_norm_to_batch_norm(self)
 
         # Optional learned encoding of the time step, added before each head's transformer, so the
         # attention can tell the steps apart. Created after the other weights are initialised, so with

@@ -88,7 +88,8 @@ def main():
                                     self_attention=model_cfg["self_attention"], cross_attention=model_cfg["cross_attention"],
                                     dropout_rate=model_cfg["dropout"], neck=model_cfg.get("neck", False),
                                     neck_type=model_cfg.get("neck_type", "fpn"), sppelan=model_cfg.get("sppelan", False),
-                                    temporal_pos_encoding=model_cfg.get("temporal_pos_encoding", False))
+                                    temporal_pos_encoding=model_cfg.get("temporal_pos_encoding", False),
+                                    norm=model_cfg.get("norm", "group"))
 
     gt = deduplicate_gt_dances(test_df)
     peak = config["eval"].get("peak_filter", False)          # same peak filter as the mAP logged in training

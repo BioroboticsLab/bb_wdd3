@@ -1,0 +1,189 @@
+data:
+  data_dir: ./data/videos/
+  use_cache: true  # true = read the decoded crops from cache_dir, false = read the video files
+  cache_dir: /remote/trove/imp/aglandgraf/horus/denis93/wagglenetdata_2026/crop_cache  # folder built by scripts/build_crop_cache.py, only used when use_cache is true
+  annotations: ./data/annotations/fps_multires_dedup.csv  # the clean table without the 77 numbered Berlin recordings that are also berlin2024
+  split_file: ./data/annotations/split_dedup.csv  # saved train/test split, same as before the removal
+  train_skip_frames: ./data/annotations/train_skip_frames.csv  # training only: frames that a test recording shows too
+  train_ratio: 0.9
+  subset_size: 1.0
+  width: 224
+  height: 224
+  window_size: 16
+  data_fraction_divisor: 1
+  lab_caps:
+    C: 300000  # sharoni/jerusalem
+    T: 300000  # nieh/ucsd
+    # '0' (berlin) and 'B' (bristol) intentionally absent -- kept in full
+  exclude_runs: ./configs/excluded_runs_review.csv  # badly annotated runs (7 earlier + 233 from the 2026-12-07 review), removed from training only
+  mark_all_dancers: true  # training targets mark every annotated bee dancing in the crop
+  same_video: ./data/annotations/nieh_same_video.csv  # Nieh names that show the same video: test names go to training, runs of the other names are marked too
+  fade:  # empty cells near a dance are punished less (training only)
+    radius_bees: 0.5  # radius in bee lengths, scaled to each video copy and the zoom augmentation
+    max_cells: 3.0  # and never more than this many grid cells (at least 1)
+    bee_fraction:  # bee length / frame width: 2 comb cells, median over recordings (comb search 2026-12-05)
+      berlin: 0.02561       # 59 px at 2304
+      bristol: 0.02083      # 40 px at 1920
+      sharoni: 0.02941      # 36 px at 1224
+      nieh: 0.10104         # 97 px at 960, setups T1 to T8
+      nieh_t9_t14: 0.05625  # 54 px at 960, setups T9 to T14
+  n_duration_bins: 3  # short/medium/long split used when capping lab_caps above
+augmentations:
+  width: 224
+  height: 224
+  prob_flip_h: 0.5
+  prob_flip_v: 0.0
+  prob_rotate: 0.3
+  rotate_range:
+  - -40
+  - 40
+  prob_scale: 0.3
+  scale_range:
+  - 0.9
+  - 1.1
+  prob_translate: 0.3
+  translate_range: 0.1
+  prob_hsv: 0.0
+  hsv_hue: 0.1
+  hsv_saturation: 0.9
+  hsv_value: 0.9
+  prob_brightness: 0.3
+  brightness_range: 0.4
+  prob_contrast: 0.3
+  contrast_range: 0.4
+  prob_gamma: 0.0
+  gamma_range:
+  - 0.8
+  - 1.2
+  prob_blur: 0.1
+  blur_range:
+  - 0.5
+  - 2.0
+  prob_clahe: 0.1
+  clahe_clip_limit: 2.0
+  clahe_tile_grid_size:
+  - 8
+  - 8
+  prob_color_shuffle: 0.0
+  prob_posterize: 0.0
+  posterize_bits:
+  - 4
+  - 7
+  prob_greyscale: 0.0
+  normalize: true
+  mean:
+  - 0.1964
+  - 0.1964
+  - 0.1964
+  std:
+  - 0.1898
+  - 0.1898
+  - 0.1898
+  temporal_jitter: false
+model:
+  pretrained: true
+  neck: true  # use backbone layer4 and a neck
+  neck_type: gelan_pan  # fpn = simple top-down neck, gelan_pan = 3D GELAN path aggregation over layer2-4
+  sppelan: true  # spatio-temporal pyramid pooling (SPPELAN3D) on layer4
+  norm: batch  # BatchNorm instead of GroupNorm after the backbone, so a cell's output does not depend on the input size (issue #15)
+  temporal_pos_encoding: true  # learned time-step encoding before each head's transformer
+  self_attention: false
+  cross_attention: true
+  transformer_heads: 4
+  transformer_layers: 4
+  dropout: 0.0
+  max_detections_per_cell: 1
+  grid_size: 28
+  n_classes: 1
+  gradient_checkpointing: false  # off: about 20% faster, needs more GPU memory (45 GB at batch 32)
+train:
+  batch_size: 32  # with nbs 64 the code accumulates 2 steps, so the effective batch is still 64
+  epochs: 20
+  lr: 0.0001
+  weight_decay: 0.0005
+  nbs: 64  # nominal batch size weight_decay was tuned for -- actual weight_decay gets scaled by batch_size/nbs
+  grad_clip_norm: 10.0  # clip gradient norm to this value before each optimizer step
+  val_freq: 1
+  use_amp: true
+  warmup_epochs: 3  # fixed number of warmup epochs, regardless of total epochs
+  num_workers: 10  # the crop cache makes loading cheap, 10 workers give about 130 samples/s
+  save_model: true
+  betas:
+  - 0.9  # standard AdamW default -- 0.937 was an SGD-momentum value, never tuned for Adam
+  - 0.999
+  ema_decay: 0.9999
+val:
+  batch_size: 32
+post_process:
+  temporal_boundary: union  # how window pieces are joined into a run: union = earliest start, latest end (affects the dance metric only)
+  spatial_threshold: 49.4
+  temporal_threshold_ms: 130.3
+  confidence_threshold: 0.01  # low: this loss gives much smaller confidences
+  min_samples: 2
+  direction_threshold_deg: 45
+  mode: mean
+  temporal_threshold: 8
+  strategy: cluster_consolidate
+  bee_size_multiplier: 0.5
+loss:
+  type: yolo  # confidence = conf_gain * BCE over all cells / number of dance cells; lambda_obj and lambda_noobj are not used
+  conf_gain: 0.5
+  lambda_obj: 12.0
+  lambda_coord: 7.5
+  lambda_noobj: 0.02
+  lambda_direction: 7.5
+  lambda_temporal: 7.5
+  use_varifocal: false
+  varifocal_gamma: 2.0
+  quality_decay: exponential
+  grid_size: 28
+  input_size: 224
+system:
+  seed: 42
+  num_workers: 4
+  device: cuda
+logging:
+  log_dir: ./logs
+  checkpoint_dir: ./checkpoints
+  wandb_project: wagglenet
+eval:
+  peak_filter: true  # keep a cell only if none of its 8 neighbours scores higher
+  batch_size: 32
+  confidence_threshold: 0.001
+  max_dets: 10
+  metric: dance_map
+  map_freq: 5
+  window_level:
+    enabled: false
+    pos_thresholds:
+    - 10
+    - 15
+    - 20
+    - 25
+    - 30
+    iou_thresholds:
+    - 0.3
+    - 0.7
+    angular_thresholds:
+    - 10
+    - 20
+    - 30
+    match_pairs: hungarian
+  dance_level:
+    enabled: true
+    pos_thresholds: # avg bee size across all video sources 0.0443
+    #- 0.03
+    #- 0.04
+    #- 0.06
+    #- 0.08
+    #- 0.1
+    - 0.045 # within one bee size away
+    - 0.090 # within two bee sizes away
+    - 0.135 # within three bee sizes away
+    iou_thresholds:
+    - 0.3
+    - 0.7
+    angular_thresholds:
+    - 10
+    - 20
+    - 30

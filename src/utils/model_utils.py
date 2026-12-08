@@ -21,7 +21,8 @@ def load_pretrained_model(checkpoint_path, config,
                                     neck=config['model'].get('neck', False),
                                     neck_type=config['model'].get('neck_type', 'fpn'),
                                     sppelan=config['model'].get('sppelan', False),
-                                    temporal_pos_encoding=config['model'].get('temporal_pos_encoding', False)
+                                    temporal_pos_encoding=config['model'].get('temporal_pos_encoding', False),
+                                    norm=config['model'].get('norm', 'group')
                                     )
     
     print(f"Loading pretrained weights from {checkpoint_path}")
