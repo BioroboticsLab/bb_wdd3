@@ -23,7 +23,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from src.data.crop_cache import CropCache
 from src.data.dataframes import build_transforms, prepare_dataframes
 from src.data.dataset import TemporalWaggleCollator, VideoYoloDataset
-from src.models.model import R2Plus1D_YOLO_MultiHead
+from src.models.model_temporal_cls import model_class
 from src.utils.dance_eval import (average_overlapping_predictions, compute_crop_origins,
                                   compute_dance_level_metrics, cross_window_cluster_predictions,
                                   deduplicate_gt_dances, lab_source)
@@ -81,14 +81,15 @@ def main():
                           pin_memory=torch.cuda.is_available())
                for i in range(0, len(dataset), CHUNK)]
 
-    model = R2Plus1D_YOLO_MultiHead(n_classes=model_cfg["n_classes"], pretrained=False,   # weights come from the checkpoint
+    model = model_class(model_cfg)(n_classes=model_cfg["n_classes"], pretrained=False,   # weights come from the checkpoint
                                     max_detections_per_cell=model_cfg["max_detections_per_cell"],
                                     grid_size=model_cfg["grid_size"], transformer_heads=model_cfg["transformer_heads"],
                                     transformer_layers=model_cfg["transformer_layers"],
                                     self_attention=model_cfg["self_attention"], cross_attention=model_cfg["cross_attention"],
                                     dropout_rate=model_cfg["dropout"], neck=model_cfg.get("neck", False),
                                     neck_type=model_cfg.get("neck_type", "fpn"), sppelan=model_cfg.get("sppelan", False),
-                                    temporal_pos_encoding=model_cfg.get("temporal_pos_encoding", False))
+                                    temporal_pos_encoding=model_cfg.get("temporal_pos_encoding", False),
+                                    norm=model_cfg.get("norm", "group"))
 
     gt = deduplicate_gt_dances(test_df)
     peak = config["eval"].get("peak_filter", False)          # same peak filter as the mAP logged in training
@@ -133,7 +134,7 @@ def main():
 
         if origins is None:
             origins = compute_crop_origins(test_df, crop_w=data_cfg["width"], crop_h=data_cfg["height"],
-                                           all_original_res=res)
+                                           all_original_res=res, cache=dataset.cache)
             for video, r in zip(names, res):
                 video_res[video] = r
                 if video not in video_fps:

@@ -14,11 +14,13 @@ from src.data.dataset import TemporalWaggleCollator, VideoYoloDataset
 from src.data.dataframes import prepare_dataframes
 from src.data.crop_cache import CropCache
 from src.data.dataset_tempaug import VideoYoloDatasetTemporalJitter
-from src.models.model import R2Plus1D_YOLO_MultiHead
+from src.models.model_temporal_cls import model_class
 from src.loss.loss import WaggleDetectionLoss
 from src.loss.loss_yolo import WaggleDetectionLossYolo
+from src.loss.loss_temporal_cls import WaggleDetectionLossTemporalCls
 from src.data.dancers import load_excluded_runs, drop_excluded, OtherDancers
 from src.data.same_video import add_runs_of_same_video, load_same_video
+from src.data.uniform_windows import add_uniform_windows
 from src.data.augmentation import WaggleAugmentations
 from src.tests.aug_vis import demo_visualization
 import torch.nn  as nn
@@ -80,6 +82,10 @@ def main(args):
         before = len(train_df)
         train_df = drop_excluded(train_df, excluded)
         print(f"Excluded runs: {len(excluded)} listed in {config['data']['exclude_runs']}, {before - len(train_df)} train samples removed")
+
+    # optional, training only: random windows so the model also sees empty comb and off-centre runs (issue #18).
+    # comes after the steps above so caps and exclusions only ever see real runs
+    train_df = add_uniform_windows(train_df, data, train_videos, config, excluded)
 
     n_unique_videos = data['video_name'].nunique()
     print(f"Using: {len(train_df)} train / {len(test_df)} test samples (from {full_data_size} total).")
@@ -262,13 +268,14 @@ def main(args):
     print(f'Evaluating on {len(test_loader)} batches with {config["val"]["batch_size"]}.')
     print(f'{len(test_loader) * config["val"]["batch_size"]} videos in total.')
 
-    model = R2Plus1D_YOLO_MultiHead(n_classes=config['model']['n_classes'],
+    model = model_class(config['model'])(n_classes=config['model']['n_classes'],
                                     # true = Kinetics weights for the backbone, false = train it from scratch
                                     pretrained=config['model'].get('pretrained', True),
                                     neck=config['model'].get('neck', False),   # layer4 + neck
                                     neck_type=config['model'].get('neck_type', 'fpn'),
                                     sppelan=config['model'].get('sppelan', False),
                                     temporal_pos_encoding=config['model'].get('temporal_pos_encoding', False),
+                                    norm=config['model'].get('norm', 'group'),  # 'batch' = size-invariant, issue #15
                                     max_detections_per_cell=config['model']['max_detections_per_cell'],
                                     grid_size=config['model']['grid_size'],
                                     transformer_heads=config['model']['transformer_heads'],
@@ -318,15 +325,19 @@ def main(args):
         anneal_strategy='cos',
         pct_start=pct_start
     )
+    per_frame = config['model'].get('temporal_head', 'offsets') == 'frames'   # one yes/no per frame, not start and end
+    if per_frame and config['loss'].get('type', 'original') != 'yolo':
+        raise ValueError("model.temporal_head: frames only works with loss.type: yolo")
     if config['loss'].get('type', 'original') == 'yolo':
-        yolocriteria = WaggleDetectionLossYolo(conf_gain=config["loss"]["conf_gain"],
+        loss_class = WaggleDetectionLossTemporalCls if per_frame else WaggleDetectionLossYolo
+        yolocriteria = loss_class(conf_gain=config["loss"]["conf_gain"],
                                                lambda_coord=config["loss"]["lambda_coord"],
                                                lambda_direction=config["loss"]["lambda_direction"],
                                                lambda_temporal=config["loss"]["lambda_temporal"],
                                                grid_size=config["loss"]["grid_size"],
                                                input_size=config["loss"]["input_size"])
         print(f"Loss: YOLO-style confidence (gain {config['loss']['conf_gain']}, summed over all cells / dance cells)"
-              + (f", fading {fade}" if fade else ", no fading"))
+              + (f", fading {fade}" if fade else ", no fading") + (", time as yes/no per frame" if per_frame else ""))
     else:
         yolocriteria = WaggleDetectionLoss(lambda_obj=config["loss"]["lambda_obj"],
                                            lambda_coord=config["loss"]["lambda_coord"],
@@ -474,6 +485,7 @@ def main(args):
                         crop_w=config['data']['width'],
                         crop_h=config['data']['height'],
                         all_original_res=test_all_original_res,
+                        cache=getattr(test_dataset, 'cache', None),
                     )
                     dance_level_cache['gt_dances'] = deduplicate_gt_dances(test_df)
                     video_res = {}

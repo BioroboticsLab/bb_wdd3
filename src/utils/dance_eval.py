@@ -82,7 +82,7 @@ def _fps_for(video_fps, video_name):
 
 # ─── Crop origin computation ─────────────────────────────────────────────────
 
-def compute_crop_origins(test_df, crop_w=224, crop_h=224, all_original_res=None):
+def compute_crop_origins(test_df, crop_w=224, crop_h=224, all_original_res=None, cache=None):
     """
     Compute the (x_min, y_min) crop origin for each window in test_df.
     
@@ -104,6 +104,8 @@ def compute_crop_origins(test_df, crop_w=224, crop_h=224, all_original_res=None)
         crop_w, crop_h: crop dimensions (default 224)
         all_original_res: list of (H, W) tuples per window, or None
                           if None, uses a large default so clamping rarely triggers
+        cache: the dataset's CropCache, or None. Cached crops were cut at the position
+               stored in the cache, which differs once rows are added or removed.
     
     Returns:
         list of (x_min, y_min) tuples, one per window
@@ -134,7 +136,12 @@ def compute_crop_origins(test_df, crop_w=224, crop_h=224, all_original_res=None)
         x_min = max(0, min(int(orig_w - crop_w), x_min_ideal))
         y_min = max(0, min(int(orig_h - crop_h), y_min_ideal))
         origins.append((x_min, y_min))
-    
+
+    if cache is not None:
+        for i, r in enumerate(cache.rows_for(test_df)):
+            if r >= 0:
+                origins[i] = (int(cache.index['x_min'][r]), int(cache.index['y_min'][r]))
+
     return origins
 
 

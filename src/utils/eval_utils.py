@@ -103,6 +103,23 @@ def compute_temporal_window(
     
     return int(start_frame), int(end_frame)
 
+def frames_to_offsets(model_output):
+    """Outputs of the per-frame time head (model_temporal_cls.py) as the usual 7 values, so decoding and
+    post-processing stay as they are. Start = first frame at 0.5 or more, end = after the last one, gaps are
+    filled. If no frame reaches 0.5, the most likely one. 7-value outputs come back unchanged."""
+    if model_output.shape[-1] == 7:
+        return model_output
+    logits = model_output[..., 5:].float()
+    n = logits.shape[-1]
+    on = logits >= 0                                   # sigmoid(logit) >= 0.5
+    best = torch.nn.functional.one_hot(logits.argmax(-1), n).bool()
+    on = on | (best & ~on.any(-1, keepdim=True))
+    first = on.int().argmax(-1)
+    last = n - 1 - on.flip(-1).int().argmax(-1)
+    offsets = torch.stack([first, last + 1], dim=-1).float() / n
+    return torch.cat([model_output[..., :5].float(), offsets], dim=-1)
+
+
 def yolo_to_img_space(
     model_output: torch.Tensor,
     all_starts: List[int],
@@ -114,6 +131,7 @@ def yolo_to_img_space(
     peak_filter: bool = False
 ) -> List[List[Dict]]:
     all_detections = []
+    model_output = frames_to_offsets(model_output)
     batch_size, grid_size, _, _, _ = model_output.shape
 
     for b in range(batch_size):

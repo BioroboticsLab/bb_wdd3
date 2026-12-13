@@ -8,6 +8,24 @@ from src.models.temporal import Soft_Temporal_Pool
 from src.models.gelan_neck import GELANPAN3D, SPPELAN3D
 
 
+class BatchNorm(nn.modules.batchnorm._BatchNorm):
+    """BatchNorm for 2D and 3D feature maps alike, so it can stand in for any GroupNorm here.
+    At eval time it uses its running statistics, so a cell's output does not depend on the input size."""
+
+    def _check_input_dim(self, input):
+        if input.dim() not in (4, 5):
+            raise ValueError(f"expected a 4D or 5D input, got {input.dim()}D")
+
+
+def group_norm_to_batch_norm(module: nn.Module) -> None:
+    """Replace every GroupNorm inside module by a BatchNorm over the same channels."""
+    for name, child in module.named_children():
+        if isinstance(child, nn.GroupNorm):
+            setattr(module, name, BatchNorm(child.num_channels))
+        else:
+            group_norm_to_batch_norm(child)
+
+
 class TopDownNeck(nn.Module):
     """
     FPN-style top-down neck (Lin et al. 2017, here in 3D). Adds what layer4 sees (wider context) to the
@@ -68,6 +86,11 @@ class R2Plus1D_YOLO_MultiHead(nn.Module):
         [confidence, x, y, dir_x, dir_y, t_start, t_end]
     """
 
+    # time values per detection, and how many of them one run of the temporal head gives (cross attention only).
+    # model_temporal_cls.py changes these two and the two temporal methods below.
+    temporal_values = 2
+    temporal_head_values = 2
+
     def __init__(
         self,
         n_classes: int = 1,
@@ -84,7 +107,10 @@ class R2Plus1D_YOLO_MultiHead(nn.Module):
         neck_type: str = 'fpn',
         sppelan: bool = False,
         temporal_pos_encoding: bool = False,
+        norm: str = 'group',
     ):
+        if norm not in ('group', 'batch'):
+            raise ValueError(f"unknown norm {norm!r}, use 'group' or 'batch'")
         if self_attention and cross_attention:
             raise ValueError(
                 "self_attention and cross_attention cannot both be True. "
@@ -100,7 +126,7 @@ class R2Plus1D_YOLO_MultiHead(nn.Module):
         self.use_cross_attention = cross_attention
         self.pretrained = pretrained
 
-        self.detection_params = 7
+        self.detection_params = 5 + self.temporal_values
         self.total_outputs_per_cell = self.max_detections_per_cell * self.detection_params
 
         # Backbone: R(2+1)D-18 without final classification layers
@@ -227,9 +253,15 @@ class R2Plus1D_YOLO_MultiHead(nn.Module):
             )
             self.temporal_cross_ffn_norm = nn.LayerNorm(256)
 
-            self.temporal_head = self._make_conv_head(256, 2, max_detections_per_cell, dropout_rate)
+            self.temporal_head = self._make_conv_head(256, self.temporal_head_values, max_detections_per_cell, dropout_rate)
 
         self._initialize_weights()
+
+        # norm 'batch': BatchNorm instead of GroupNorm after the backbone. GroupNorm takes its statistics from
+        # the whole input, so a cell's output changes with the input size (224 crops vs full frames, issue #15).
+        # The backbone is BatchNorm already. Both start at weight 1, bias 0, so nothing else changes.
+        if norm == 'batch':
+            group_norm_to_batch_norm(self)
 
         # Optional learned encoding of the time step, added before each head's transformer, so the
         # attention can tell the steps apart. Created after the other weights are initialised, so with
@@ -457,10 +489,7 @@ class R2Plus1D_YOLO_MultiHead(nn.Module):
             ffn_out = self.temporal_cross_ffn(cross_out)
             cross_out = self.temporal_cross_ffn_norm(cross_out + ffn_out)
 
-            # Mean-pool and reshape back to spatial map
-            temporal_pooled = cross_out.mean(dim=1) # (B*H*W, C)
-            temporal_pooled = temporal_pooled.view(B, H, W, C).permute(0, 3, 1, 2)  # (B, C, H, W)
-            temporal_output = self.temporal_head(temporal_pooled)
+            temporal_output = self._temporal_from_sequence(cross_out, B, H, W)
 
         # Combine all head outputs
         batch_size = x.shape[0]
@@ -473,13 +502,21 @@ class R2Plus1D_YOLO_MultiHead(nn.Module):
             direction_output, batch_size, actual_grid_h, actual_grid_w, 2
         )
         temporal_preds = self._reshape_head_output(
-            temporal_output, batch_size, actual_grid_h, actual_grid_w, 2
+            temporal_output, batch_size, actual_grid_h, actual_grid_w, self.temporal_values
         )
 
         # [conf, x, y, dir_x, dir_y, t_start, t_end]
         detections = torch.cat([spatial_preds, direction_preds, temporal_preds], dim=-1)
         return self.apply_output_activations(detections)
 
+
+    def _temporal_from_sequence(self, sequence, B, H, W):
+        """(B*H*W, time steps, C) -> temporal head output: mean over time, then one head run per window."""
+        pooled = sequence.mean(dim=1).view(B, H, W, sequence.shape[-1]).permute(0, 3, 1, 2)  # (B, C, H, W)
+        return self.temporal_head(pooled)
+
+    def _temporal_activation(self, values):
+        return torch.sigmoid(values)    # start and end as a fraction of the window
 
     def _reshape_head_output(self, output, batch_size, grid_h, grid_w, num_params):
         """
@@ -511,6 +548,6 @@ class R2Plus1D_YOLO_MultiHead(nn.Module):
         confidence = detections[..., 0:1]
         position   = torch.sigmoid(detections[..., 1:3])
         direction  = F.normalize(detections[..., 3:5], p=2, dim=-1)
-        offsets    = torch.sigmoid(detections[..., 5:7])
+        offsets    = self._temporal_activation(detections[..., 5:])
 
         return torch.cat([confidence, position, direction, offsets], dim=-1)

@@ -2,7 +2,7 @@ import torch
 import torch.nn as nn
 import math
 from copy import deepcopy
-from src.models.model import R2Plus1D_YOLO_MultiHead
+from src.models.model_temporal_cls import model_class
 import torch.serialization
 import numpy as np 
 
@@ -10,7 +10,7 @@ def load_pretrained_model(checkpoint_path, config,
                           device=torch.device("cuda:0" if torch.cuda.is_available() else "cpu")):
     """Load a pretrained model for training or evaluation"""
 
-    model = R2Plus1D_YOLO_MultiHead(n_classes=config['model']['n_classes'],
+    model = model_class(config['model'])(n_classes=config['model']['n_classes'],
                                     max_detections_per_cell=config['model']['max_detections_per_cell'], 
                                     grid_size=config['model']['grid_size'],
                                     transformer_heads=config['model']['transformer_heads'],
@@ -21,7 +21,8 @@ def load_pretrained_model(checkpoint_path, config,
                                     neck=config['model'].get('neck', False),
                                     neck_type=config['model'].get('neck_type', 'fpn'),
                                     sppelan=config['model'].get('sppelan', False),
-                                    temporal_pos_encoding=config['model'].get('temporal_pos_encoding', False)
+                                    temporal_pos_encoding=config['model'].get('temporal_pos_encoding', False),
+                                    norm=config['model'].get('norm', 'group')
                                     )
     
     print(f"Loading pretrained weights from {checkpoint_path}")
@@ -57,6 +58,8 @@ def build_param_groups(model, weight_decay):
     optimizer constructor in place of model.parameters().
     """
     norm_classes = tuple(v for k, v in nn.__dict__.items() if "Norm" in k)
+    # our BatchNorm (norm: batch) only shares the private base class, without this its weights would be decayed
+    norm_classes += (nn.modules.batchnorm._BatchNorm,)
 
     decay, no_decay = [], []
     for module_name, module in model.named_modules():

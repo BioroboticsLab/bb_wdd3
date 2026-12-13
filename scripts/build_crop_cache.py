@@ -28,8 +28,10 @@ import pandas as pd
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from src.data.crop_cache import ShardWriter, window_keys
+from src.data.dancers import load_excluded_runs
 from src.data.dataframes import build_transforms, prepare_dataframes
 from src.data.dataset import VideoYoloDataset
+from src.data.uniform_windows import add_uniform_windows
 from src.utils.data_utils import load_config
 
 SEED = 42   # same as main.py
@@ -37,7 +39,10 @@ SEED = 42   # same as main.py
 
 def make_datasets(config):
     data = pd.read_csv(config['data']['annotations'])
-    train_df, test_df, _ = prepare_dataframes(config, data, SEED)
+    train_df, test_df, train_videos = prepare_dataframes(config, data, SEED)
+    # the random windows have to be cached too. same seed as main.py, so they are the same rows
+    excluded = load_excluded_runs(config['data']['exclude_runs']) if config['data'].get('exclude_runs') else set()
+    train_df = add_uniform_windows(train_df, data, train_videos, config, excluded)
     train_tf, test_tf = build_transforms(config)
     common = dict(width=config['data']['width'], height=config['data']['height'],
                   window_size=config['data']['window_size'], grid_size=config['model']['grid_size'],

@@ -12,6 +12,7 @@ Numerical equivalence is verified by test_eval_utils_fast.py.
 import torch
 import numpy as np
 from typing import Dict, List
+from src.utils.eval_utils import frames_to_offsets
 
 
 def yolo_to_img_space_vectorized(
@@ -31,6 +32,7 @@ def yolo_to_img_space_vectorized(
 
     Args / Returns: identical to the original ``yolo_to_img_space``.
     """
+    model_output = frames_to_offsets(model_output)
     batch_size, grid_size, _, n_anchors, _ = model_output.shape
     orig_w, orig_h = original_size
     cell_width = orig_w / grid_size

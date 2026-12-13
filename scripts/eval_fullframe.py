@@ -32,11 +32,12 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from src.data.crop_cache import CropCache
 from src.data.dataframes import build_transforms, prepare_dataframes
 from src.data.dataset import TemporalWaggleCollator, VideoYoloDataset
-from src.models.model import R2Plus1D_YOLO_MultiHead
+from src.models.model_temporal_cls import model_class
 from src.utils.dance_eval import (average_overlapping_predictions, compute_crop_origins,
                                   compute_dance_level_metrics, cross_window_cluster_predictions,
                                   deduplicate_gt_dances)
 from src.utils.eval_utils import get_preds_gt
+from src.utils.eval_utils import frames_to_offsets
 from src.utils.eval_utils_fast import yolo_to_img_space_vectorized
 
 SEED = 42
@@ -45,7 +46,7 @@ CELL = 8                 # one output cell covers 8x8 pixels (224 / 28)
 
 def decode(output, starts, ends, height, width, window, threshold, max_dets):
     """Like yolo_to_img_space_vectorized, but the grid does not have to be square."""
-    data = output.detach().float().cpu()                       # (B, grid_h, grid_w, 1, 7)
+    data = frames_to_offsets(output.detach().float().cpu())    # (B, grid_h, grid_w, 1, 7)
     conf = torch.sigmoid(data[..., 0])
     result = []
     for b in range(data.shape[0]):
@@ -210,13 +211,14 @@ def main():
     sub = test_df.iloc[rows]
     gt = deduplicate_gt_dances(sub)
 
-    model = R2Plus1D_YOLO_MultiHead(
+    model = model_class(model_cfg)(
         n_classes=model_cfg["n_classes"], pretrained=False, max_detections_per_cell=model_cfg["max_detections_per_cell"],
         grid_size=model_cfg["grid_size"], transformer_heads=model_cfg["transformer_heads"],
         transformer_layers=model_cfg["transformer_layers"], self_attention=model_cfg["self_attention"],
         cross_attention=model_cfg["cross_attention"], dropout_rate=model_cfg["dropout"],
         neck=model_cfg.get("neck", False), neck_type=model_cfg.get("neck_type", "fpn"),
         sppelan=model_cfg.get("sppelan", False), temporal_pos_encoding=model_cfg.get("temporal_pos_encoding", False),
+        norm=model_cfg.get("norm", "group"),
         use_gradient_checkpointing=False)
     ck = torch.load(args.checkpoint, map_location="cpu", weights_only=False)
     model.load_state_dict(ck["model_state_dict"])
@@ -267,7 +269,7 @@ def main():
     all_res = [(9999, 9999)] * len(test_df)
     for r, res in zip(rows, c_res):
         all_res[r] = res
-    origins = compute_crop_origins(test_df, crop_w=size, crop_h=size, all_original_res=all_res)
+    origins = compute_crop_origins(test_df, crop_w=size, crop_h=size, all_original_res=all_res, cache=dataset.cache)
     crop_origins = [origins[r] for r in rows]
 
     video_res, video_fps = {}, {}
