@@ -146,7 +146,7 @@ logging:
   checkpoint_dir: ./checkpoints
   wandb_project: wagglenet
 eval:
-  peak_filter: true  # keep a cell only if none of its 8 neighbours scores higher
+  peak_filter: false  # true: keep a cell only if none of its 8 neighbours scores higher
   batch_size: 32
   confidence_threshold: 0.001
   max_dets: 10
