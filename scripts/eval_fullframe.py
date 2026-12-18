@@ -15,7 +15,9 @@ and full-frame detections (red), once per full-frame variant.
 import argparse
 import os
 import pickle
+import queue
 import sys
+import threading
 import time
 from collections import deque
 
@@ -90,6 +92,13 @@ class FramePrep:
         x = torch.stack(list(grays)).float().div(255).unsqueeze(0).expand(3, -1, -1, -1)
         return (x - self.mean) / self.std
 
+    def clip_gpu(self, u8, pad_h, pad_w):
+        """Same as clip() plus the padding, but the uint8 frames (16, H, W) are already on the GPU.
+        The float clip is about 100 MB, so building it on the CPU was slow."""
+        x = u8.float().div(255).unsqueeze(0).expand(3, -1, -1, -1)
+        x = (x - self.mean.to(u8.device)) / self.std.to(u8.device)
+        return F.pad(x.unsqueeze(0), (0, pad_w, 0, pad_h, 0, 0), mode="replicate")
+
 
 def shrunk_size(width, height, long_side):
     """New (width, height) with the longer side at long_side, same aspect ratio. 0 = keep, never enlarge."""
@@ -116,6 +125,49 @@ def windows_of(path, prep, window, stride, max_frames=None, size=None):
     cap.release()
     if n >= window and last_end < n:                           # the last frames, if the stride skipped them
         yield n - window, n, list(buffer)
+
+
+def fast_windows(path, window, stride, max_frames=None, size=None):
+    """Like windows_of, but grayscale with plain cv2 (the PIL round trip cost 8-19 ms per frame) and the frames
+    stay uint8 (window, H, W). cv2 and PIL differ by at most 1 grey level on about 0.01 % of the pixels."""
+    cap = cv2.VideoCapture(path)
+    assert cap.isOpened(), f"cannot open {path}"
+    buffer, n, last_end = deque(maxlen=window), 0, 0
+    while max_frames is None or n < max_frames:
+        ok, frame = cap.read()
+        if not ok:
+            break
+        if size and size != (frame.shape[1], frame.shape[0]):
+            frame = cv2.resize(frame, size, interpolation=cv2.INTER_AREA)
+        buffer.append(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY))
+        n += 1
+        if n >= window and (n - window) % stride == 0:
+            last_end = n
+            yield n - window, n, torch.from_numpy(np.stack(buffer))
+    cap.release()
+    if n >= window and last_end < n:
+        yield n - window, n, torch.from_numpy(np.stack(buffer))
+
+
+def in_thread(generator, size=4):
+    """Reads the video in a second thread, so it overlaps with the model."""
+    q = queue.Queue(maxsize=size)
+
+    def work():
+        try:
+            for item in generator:
+                q.put(item)
+            q.put(None)
+        except Exception as error:                             # handed over to the main thread
+            q.put(error)
+    threading.Thread(target=work, daemon=True).start()
+    while True:
+        item = q.get()
+        if item is None:
+            return
+        if isinstance(item, Exception):
+            raise item
+        yield item
 
 
 def evaluate(label, preds, origins, names, res, starts, ends, video_fps, gt, video_res, config, videos):
@@ -184,6 +236,8 @@ def main():
     parser.add_argument("--stride", type=int, default=8, help="frames between two full-frame windows")
     parser.add_argument("--max_dets", type=int, default=100, help="detections kept per full-frame window")
     parser.add_argument("--max_frames", type=int, default=None, help="only the first frames (quick check)")
+    parser.add_argument("--fast_read", action="store_true",
+                        help="cv2 grayscale, normalise on the GPU and read the video in a second thread (about 1.8x faster)")
     parser.add_argument("--peak_filter", choices=["on", "off"], default=None, help="omit to use eval.peak_filter of the config")
     args = parser.parse_args()
 
@@ -294,9 +348,16 @@ def main():
             pad_h, pad_w = (-nh) % 16, (-nw) % 16
             torch.cuda.reset_peak_memory_stats()
             seconds, n, t_video = [], 0, time.time()
-            for start, end, grays in windows_of(os.path.join(data_cfg["data_dir"], video), prep, window,
-                                                args.stride, args.max_frames, size=(nw, nh)):
-                clip = F.pad(prep.clip(grays).unsqueeze(0), (0, pad_w, 0, pad_h, 0, 0), mode="replicate").to(device)
+            path = os.path.join(data_cfg["data_dir"], video)
+            if args.fast_read:
+                source = in_thread(fast_windows(path, window, args.stride, args.max_frames, size=(nw, nh)))
+            else:
+                source = windows_of(path, prep, window, args.stride, args.max_frames, size=(nw, nh))
+            for start, end, grays in source:
+                if args.fast_read:
+                    clip = prep.clip_gpu(grays.to(device), pad_h, pad_w)
+                else:
+                    clip = F.pad(prep.clip(grays).unsqueeze(0), (0, pad_w, 0, pad_h, 0, 0), mode="replicate").to(device)
                 torch.cuda.synchronize()
                 t0 = time.time()
                 with torch.inference_mode(), torch.amp.autocast("cuda", dtype=torch.float16):
