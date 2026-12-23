@@ -40,7 +40,7 @@ body {
 /* Layout */
 #app { display: flex; flex-direction: column; height: 100vh; }
 header {
-  display: flex; align-items: center; gap: 16px;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px;
   padding: 10px 20px;
   background: var(--bg-secondary);
   border-bottom: 1px solid var(--border);
@@ -60,7 +60,7 @@ header h1 span { font-size: 18px; margin-right: 4px; }
 }
 #search-box:focus { border-color: var(--accent); }
 #search-box::placeholder { color: var(--text-muted); }
-.header-actions { display: flex; gap: 8px; margin-left: auto; }
+.header-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; }
 .btn {
   padding: 6px 14px; border-radius: 6px;
   border: 1px solid var(--border);
@@ -108,7 +108,7 @@ main { display: flex; flex: 1; overflow: hidden; }
   background: var(--bg-tertiary);
   border-left-color: var(--accent);
 }
-.rec-item .name { font-weight: 500; }
+.rec-item .name { font-weight: 500; overflow-wrap: anywhere; }
 .rec-item .count {
   font-size: 11px; color: var(--text-muted);
   background: var(--bg-card); padding: 2px 7px;
@@ -185,7 +185,7 @@ main { display: flex; flex: 1; overflow: hidden; }
 
 /* Controls */
 #controls {
-  display: flex; align-items: center; gap: 12px;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px;
   padding: 8px 16px;
   background: var(--bg-secondary);
   border-top: 1px solid var(--border);

@@ -110,36 +110,37 @@ def build_recording_index(df):
     """
     recordings = {}
 
+    files = set(os.listdir(VIDEO_DIR)) if os.path.isdir(VIDEO_DIR) else set()
+    first_rows = df.drop_duplicates(["video_name", "waggle_run_id"]).sort_values("waggle_run_id", kind="stable")
+    runs = {name: rows for name, rows in first_rows.groupby("video_name", sort=False)}
+
     for video_name in df["video_name"].unique():
         base, w, h, fps_tag = get_base_and_variant(video_name)
 
         if base not in recordings:
             recordings[base] = {"base_id": base, "variants": [], "waggle_runs": {}}
 
-        video_path = os.path.join(VIDEO_DIR, video_name)
-        variant = {
+        recordings[base]["variants"].append({
             "video_name": video_name,
             "width": w,
             "height": h,
             "fps_tag": fps_tag,
-            "exists": os.path.exists(video_path),
-        }
-        recordings[base]["variants"].append(variant)
+            "exists": video_name in files or os.path.exists(os.path.join(VIDEO_DIR, video_name)),
+        })
 
-        # Deduplicate waggle runs for this video
-        video_df = df[df["video_name"] == video_name]
-        for run_id, run_group in video_df.groupby("waggle_run_id"):
-            first = run_group.iloc[0]
-            key = f"{video_name}::{run_id}"
-            recordings[base]["waggle_runs"][key] = {
-                "run_id": int(run_id),
+        # Position/direction of a waggle run from its first row
+        for first in runs[video_name].itertuples():
+            if pd.isna(first.waggle_run_id):
+                continue
+            recordings[base]["waggle_runs"][f"{video_name}::{first.waggle_run_id}"] = {
+                "run_id": int(first.waggle_run_id),
                 "video_name": video_name,
-                "x": float(first["x1"]),
-                "y": float(first["y1"]),
-                "dir_x": float(first["direction_x"]),
-                "dir_y": float(first["direction_y"]),
-                "waggle_start": int(first["waggle_start"]),
-                "waggle_end": int(first["waggle_end"]),
+                "x": float(first.x1),
+                "y": float(first.y1),
+                "dir_x": float(first.direction_x),
+                "dir_y": float(first.direction_y),
+                "waggle_start": int(first.waggle_start),
+                "waggle_end": int(first.waggle_end),
             }
 
     # Sort variants by resolution (lowest first)
@@ -185,23 +186,26 @@ class FrameServer:
                 self._frame_cache.move_to_end(key)
                 return self._frame_cache[key]
 
-        # Decode frame (serialised per video)
+        # Decode frame (serialised per video). Just ahead: decode forward and keep the frames in between, seeking is slow.
         cap, lock = self._get_cap(video_name)
         with lock:
-            cap.set(cv2.CAP_PROP_POS_FRAMES, frame_idx)
-            ret, frame = cap.read()
-
-        if not ret:
-            return None
-
-        _, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITY])
-        jpeg_bytes = buf.tobytes()
-
-        with self._cache_lock:
-            self._frame_cache[key] = jpeg_bytes
-            while len(self._frame_cache) > self.max_cache:
-                self._frame_cache.popitem(last=False)
-
+            with self._cache_lock:
+                if key in self._frame_cache:  # decoded while this request waited
+                    return self._frame_cache[key]
+            pos = int(cap.get(cv2.CAP_PROP_POS_FRAMES))
+            if not pos <= frame_idx < pos + 32:
+                cap.set(cv2.CAP_PROP_POS_FRAMES, frame_idx)
+                pos = frame_idx
+            for idx in range(pos, frame_idx + 1):
+                ret, frame = cap.read()
+                if not ret:
+                    return None
+                _, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITY])
+                jpeg_bytes = buf.tobytes()
+                with self._cache_lock:
+                    self._frame_cache[(video_name, idx)] = jpeg_bytes
+                    while len(self._frame_cache) > self.max_cache:
+                        self._frame_cache.popitem(last=False)
         return jpeg_bytes
 
     def get_video_info(self, video_name: str) -> dict:
@@ -238,6 +242,13 @@ def build_arg_parser():
     parser.add_argument("--annotations", type=str, default=None,
                         help="Annotation CSV to load instead of "
                              "data/annotations/fps_multires_clean.csv")
+    parser.add_argument("--config", type=str, default=None,
+                        help="Config of the checkpoint's run instead of configs/config.yaml")
+    parser.add_argument("--eval-videos", type=str, default=None,
+                        help="CSV with a video_name column: evaluate only these validation videos, "
+                             "e.g. one copy per recording. Default: all validation videos")
+    parser.add_argument("--jpeg-quality", type=int, default=JPEG_QUALITY,
+                        help="Lower it for a slow connection")
     parser.add_argument("--lab", nargs="+", choices=sorted(LAB_CODES), default=None,
                         help="Only load annotated videos from these labs. Default: all")
     parser.add_argument("--filter", type=str, default=None,
@@ -254,6 +265,10 @@ _substring = cli_args.filter if cli_args else None
 _annotations = cli_args.annotations if cli_args else None
 if _annotations:
     ANNOTATIONS_PATH = os.path.abspath(_annotations)
+if cli_args:
+    JPEG_QUALITY = cli_args.jpeg_quality
+if cli_args and cli_args.config:
+    CONFIG_PATH = os.path.abspath(cli_args.config)
 
 # Names a filtered selection, e.g. "_berlin_ds15fps"; empty when loading everything.
 FILTER_TAG = "".join(
@@ -264,6 +279,11 @@ FILTER_TAG = "".join(
 CACHE_TAG = FILTER_TAG
 if _annotations:
     CACHE_TAG += "_" + os.path.splitext(os.path.basename(_annotations))[0]
+_eval_videos = cli_args.eval_videos if cli_args else None
+EVAL_TAG = CACHE_TAG
+if _eval_videos:
+    EVAL_TAG += "_" + os.path.splitext(os.path.basename(_eval_videos))[0]
+    _eval_videos = set(pd.read_csv(_eval_videos)['video_name'])
 
 
 # ---------------------------------------------------------------------------
@@ -281,12 +301,21 @@ from src.utils.video_utils import train_val_split_videos
 with open(CONFIG_PATH) as _f:
     _config = yaml.safe_load(_f)
 _SEED = 42
-_train_ratio = _config['data']['train_ratio']
-train_videos, val_videos = train_val_split_videos(
-    all_video_names,
-    train_ratio=_train_ratio,
-    seed=_SEED
-)
+if _config['data'].get('split_file'):  # the saved split that training used
+    from src.data.dataframes import train_videos_from_file
+    train_videos = train_videos_from_file(all_video_names, _config['data']['split_file'])
+    if _config['data'].get('same_video'):  # names showing the same video as another name: training uses all of them
+        from src.data.same_video import load_same_video
+        from src.utils.video_utils import get_base_video_stem
+        _shared = set(load_same_video(_config['data']['same_video']).name)
+        train_videos |= {v for v in all_video_names if get_base_video_stem(v) in _shared}
+    val_videos = set(all_video_names) - train_videos
+else:
+    train_videos, val_videos = train_val_split_videos(
+        all_video_names,
+        train_ratio=_config['data']['train_ratio'],
+        seed=_SEED
+    )
 
 # Filter only after the split, so a video keeps its train/val assignment.
 if FILTER_TAG:
@@ -300,6 +329,16 @@ if FILTER_TAG:
     val_videos &= _selected
     print(f"  Filtered to {len(annotations_df):,} rows, {len(_selected)} videos")
 print(f"  {len(train_videos)} train / {len(val_videos)} val videos")
+
+
+def validation_rows():
+    """Annotation rows the evaluation uses."""
+    names = annotations_df['video_name']
+    use = ~names.isin(train_videos)
+    if _eval_videos:
+        use &= names.isin(_eval_videos)
+    return annotations_df[use].reset_index(drop=True)
+
 
 print("Building recording index …")
 recording_index = build_recording_index(annotations_df)
@@ -320,6 +359,60 @@ _gt_lock = threading.Lock()
 print(f"  GT overrides: {sum(len(v) for v in _gt_overrides['added'].values())} added, "
       f"{sum(len(v) for v in _gt_overrides['modified'].values())} modified, "
       f"{sum(len(v) for v in _gt_overrides['deleted'].values())} deleted")
+
+
+# ---------------------------------------------------------------------------
+# Post-processing options of a config block (post_process, post_process_fullvideo)
+# ---------------------------------------------------------------------------
+
+def average_if_enabled(pp, preds, *args, **kwargs):
+    """Overlap averaging, unless the block has average_overlapping: false."""
+    from src.utils.dance_eval import average_overlapping_predictions
+    if not pp.get('average_overlapping', True):
+        return preds
+    return average_overlapping_predictions(preds, *args, **kwargs)
+
+
+def cluster_options(pp):
+    """Clustering options without a slider in the viewer."""
+    return {'bee_table': pp.get('bee_table'), 'temporal_boundary': pp.get('temporal_boundary', 'union')}
+
+
+def stored_predictions(engine, kind, video_name, result=None):
+    """Predictions of the loaded checkpoint on disk: saves result if given, else loads (None if there are none).
+    A retrained checkpoint, a changed config or (for crops) a changed annotation table gets a new folder."""
+    import hashlib, json, pickle
+    ckpt = engine.checkpoint_path
+    source = [json.dumps(engine.config, sort_keys=True, default=str), os.path.getmtime(ckpt)]
+    if kind.startswith('crops'):
+        source.append(os.path.getmtime(ANNOTATIONS_PATH))
+    tag = (f"{os.path.basename(os.path.dirname(ckpt))}_{os.path.basename(ckpt)}_ep{engine.checkpoint_meta['epoch']}_"
+           + hashlib.md5(repr(source).encode()).hexdigest()[:8])
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), '.pred_cache', tag, kind, video_name.replace('/', '__') + '.pkl')
+    if result is None:
+        if not os.path.exists(path):
+            return None
+        with open(path, 'rb') as f:
+            return pickle.load(f)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path + '.tmp', 'wb') as f:
+        pickle.dump(result, f)
+    os.replace(path + '.tmp', path)
+    return result
+
+
+def dance_thresholds():
+    """Thresholds for the dance-level score: eval.dance_level of the config (defaults of the metric if not set)."""
+    dl = _config['eval'].get('dance_level') or {}
+    iou = dl.get('iou_thresholds')
+    return {'pos_thresholds': dl.get('pos_thresholds'), 'iou_threshold_range': tuple(iou) if iou else None,
+            'angular_thresholds': dl.get('angular_thresholds')}
+
+
+def filter_peaks(config, outputs):
+    """Peak filter as in training, if eval.peak_filter is on."""
+    from scripts.eval_fullframe import keep_peaks
+    return keep_peaks(outputs) if config['eval'].get('peak_filter') else outputs
 
 
 # ---------------------------------------------------------------------------
@@ -391,7 +484,10 @@ class PredictionEngine:
                 return self._cache[video_name]
 
         # Compute outside lock (GPU work)
-        result = self._run_inference(video_name)
+        kind = 'crops' + CACHE_TAG
+        result = stored_predictions(self, kind, video_name)
+        if result is None:
+            result = stored_predictions(self, kind, video_name, self._run_inference(video_name))
 
         with self._lock:
             self._cache[video_name] = result
@@ -503,7 +599,7 @@ class PredictionEngine:
         # Convert to crop-space coordinates, then offset to full video space
         crop_size = (config['data']['width'], config['data']['height'])
         raw_preds = yolo_to_img_space_vectorized(
-            all_outputs, all_starts_arr, all_ends_arr,
+            filter_peaks(config, all_outputs), all_starts_arr, all_ends_arr,
             window_size=window_size,
             confidence_threshold=config['eval']['confidence_threshold'],
             original_size=crop_size,
@@ -514,7 +610,6 @@ class PredictionEngine:
         # Windows sharing a crop origin see the same spatial region at different
         # times.  Averaging grid-cell detections across those windows suppresses
         # sporadic false positives while preserving consistent detections.
-        from src.utils.dance_eval import average_overlapping_predictions
         import copy
         v_names = [video_name] * len(raw_preds)
 
@@ -532,8 +627,8 @@ class PredictionEngine:
         except Exception:
             pass
 
-        raw_preds = average_overlapping_predictions(
-            raw_preds, all_crop_origins, v_names,
+        raw_preds = average_if_enabled(
+            config['post_process'], raw_preds, all_crop_origins, v_names,
             video_fps={video_name: video_fps_val},
         )
         n_after = sum(len(w) for w in raw_preds)
@@ -707,8 +802,11 @@ def scan_external_videos():
 # Sliding Window Inference — full-frame fully-convolutional inference
 # ---------------------------------------------------------------------------
 
+FULLFRAME_LONG_SIDE = 640  # frames are shrunk to this, the post_process_fullvideo settings were tuned with it
+
+
 class SlidingWindowInference:
-    """Run model inference on unannotated videos via temporal sliding window.
+    """Run the model on whole videos via temporal sliding window, without using the annotations.
 
     The model is fully convolutional, so we feed full-resolution frames
     directly — no spatial tiling or cropping needed. The output grid
@@ -722,299 +820,92 @@ class SlidingWindowInference:
         self._progress = {}  # video_name → (current, total)
 
     def get_results(self, video_name):
-        """Get cached results, or None."""
+        """Get cached results (memory, then disk), or None."""
         with self._lock:
+            if video_name not in self._cache and self.engine.is_loaded:
+                result = stored_predictions(self.engine, 'fullframe', video_name)
+                if result:
+                    self._cache[video_name] = result
             return self._cache.get(video_name)
 
     def get_progress(self, video_name):
         """Get inference progress as (current, total)."""
         return self._progress.get(video_name, (0, 0))
 
-    def run_inference(self, video_name, temporal_stride=8):
-        """Run full-frame sliding-window inference on a video."""
+    def run_inference(self, video_name, temporal_stride=4):
+        """Whole frames, whole video, with the same steps as scripts/eval_fullframe.py --fast_read."""
         import torch
-        import torch.nn.functional as F
-        import torchvision.transforms as T
-        from torchvision.transforms import ToTensor
+        from scripts.eval_fullframe import FramePrep, decode, fast_windows, in_thread, shrunk_size
+        from src.utils.dance_eval import cross_window_cluster_predictions
 
         if not self.engine.is_loaded:
             raise RuntimeError("No model checkpoint loaded")
-
         video_path = resolve_video_path(video_name)
-        config = self.engine.config
+        config, model, device = self.engine.config, self.engine.model, self.engine.device
+        window = config['data']['window_size']
+        pp = config.get('post_process_fullvideo') or config['post_process']
 
-        # Get video info
         cap = cv2.VideoCapture(video_path)
-        total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-        vid_width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-        vid_height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-        vid_fps = float(cap.get(cv2.CAP_PROP_FPS))
+        n_frames, w, h = (int(cap.get(p)) for p in (
+            cv2.CAP_PROP_FRAME_COUNT, cv2.CAP_PROP_FRAME_WIDTH, cv2.CAP_PROP_FRAME_HEIGHT))
+        fps = float(cap.get(cv2.CAP_PROP_FPS)) or 15.0
         cap.release()
+        nw, nh = shrunk_size(w, h, FULLFRAME_LONG_SIDE)
+        pad_h, pad_w = (-nh) % 16, (-nw) % 16
+        total = max(1, -(-(n_frames - window) // temporal_stride) + 1)
+        self._progress[video_name] = (0, total)
+        print(f"  Whole video: {video_name} ({w}x{h} -> {nw}x{nh}, {n_frames} frames, {fps:.0f} fps, {total} windows)", flush=True)
 
-        window_size = config['data']['window_size']
+        prep, per_window, ranges = FramePrep(config), [], []
+        amp_dtype = torch.float16 if device.type == 'cuda' else torch.bfloat16
+        try:
+            for start, end, grays in in_thread(fast_windows(video_path, window, temporal_stride, size=(nw, nh))):
+                clip = prep.clip_gpu(grays.to(device), pad_h, pad_w)
+                with torch.inference_mode(), torch.amp.autocast(device_type=device.type, dtype=amp_dtype):
+                    out = model(clip)
+                dets = decode(filter_peaks(config, out), [start], [end], nh, nw, window,
+                              config['eval']['confidence_threshold'], config['eval']['max_dets'])[0]
+                for det in dets:  # back to pixels of the original video
+                    det['position'] = [det['position'][0] * w / nw, det['position'][1] * h / nh]
+                    det['window_start'], det['window_end'] = start, end
+                per_window.append(dets)
+                ranges.append((start, end))
+                self._progress[video_name] = (len(per_window), total)
+        finally:
+            self._progress.pop(video_name, None)
 
-        # Transform: same as training eval but WITHOUT Resize (keep native resolution)
-        # The training pipeline does: ToTensor → ToPILImage → Resize(224) → Grayscale(3) → ToTensor → Normalize
-        # Resize is a no-op for 224x224 crops, so we skip it for full-frame.
-        to_tensor = ToTensor()
-        full_frame_transform = T.Compose([
-            T.ToPILImage(),
-            T.Grayscale(num_output_channels=3),
-            T.ToTensor(),
-            T.Normalize(mean=config['augmentations']['mean'],
-                        std=config['augmentations']['std']),
-        ])
-
-        # Compute temporal windows
-        starts = list(range(0, max(1, total_frames - window_size + 1), temporal_stride))
-        if not starts:
-            starts = [0]
-        total_windows = len(starts)
-        self._progress[video_name] = (0, total_windows)
-
-        all_detections = []
-
-        print(f"  Inference: {video_name} ({vid_width}×{vid_height}, {total_frames} frames, "
-              f"{vid_fps:.0f}fps) → {total_windows} windows")
-
-        for win_idx, start_frame in enumerate(starts):
-            end_frame = min(start_frame + window_size, total_frames)
-
-            # Load frames
-            cap = cv2.VideoCapture(video_path)
-            cap.set(cv2.CAP_PROP_POS_FRAMES, start_frame)
-            frames = []
-            for _ in range(end_frame - start_frame):
-                ret, frame = cap.read()
-                if not ret:
-                    break
-                frames.append(frame)  # BGR numpy
-            cap.release()
-
-            if not frames:
-                continue
-
-            # Transform: BGR numpy → same pipeline as training
-            # (ToTensor on BGR numpy keeps channel order; training does the same)
-            frame_tensors = []
-            for f in frames:
-                t = to_tensor(f)  # HWC uint8 → CHW float [0,1]
-                t = full_frame_transform(t)  # ToPIL → Grayscale(3) → ToTensor → Normalize
-                frame_tensors.append(t)
-
-            # Pad/sample to window_size
-            n = len(frame_tensors)
-            if n >= window_size:
-                idxs = np.linspace(0, n - 1, window_size, dtype=int)
-                frame_tensors = [frame_tensors[i] for i in idxs]
-            else:
-                reps = frame_tensors * (window_size // n + 1)
-                frame_tensors = reps[:window_size]
-
-            # Stack: (C, T, H, W) → batch: (1, C, T, H, W)
-            video_tensor = torch.stack(frame_tensors).permute(1, 0, 2, 3)
-            batch = video_tensor.unsqueeze(0).to(self.engine.device)
-
-            # Pad spatial dims to be divisible by 8 (backbone stride)
-            _, _, _, h, w = batch.shape
-            pad_h = (8 - h % 8) % 8
-            pad_w = (8 - w % 8) % 8
-            if pad_h or pad_w:
-                batch = F.pad(batch, (0, pad_w, 0, pad_h), mode='reflect')
-
-            # Run model
-            dev_type = self.engine.device.type  # 'cuda' or 'cpu'
-            amp_dtype = torch.float16 if dev_type == 'cuda' else torch.bfloat16
-            with torch.no_grad():
-                with torch.amp.autocast(device_type=dev_type, dtype=amp_dtype):
-                    output = self.engine.model(batch)
-
-            # Decode output grid → pixel-space detections
-            dets = self._decode_output(
-                output, start_frame, end_frame,
-                frame_width=vid_width, frame_height=vid_height,
-                pad_h=pad_h, pad_w=pad_w,
-                window_size=window_size,
-                confidence_threshold=config['eval']['confidence_threshold'],
-                max_dets=config['eval']['max_dets'],
-            )
-            all_detections.extend(dets)
-            self._progress[video_name] = (win_idx + 1, total_windows)
-
-            if (win_idx + 1) % 50 == 0 or win_idx == total_windows - 1:
-                print(f"    Window {win_idx + 1}/{total_windows} — {len(all_detections)} raw detections")
-
-        # Post-process: cluster all detections using unified dance_eval pipeline
-        from src.utils.dance_eval import (
-            average_overlapping_predictions,
-            cross_window_cluster_predictions,
-        )
-
-        # Group flat detections back into per-window lists for cross_window_cluster_predictions
-        window_det_map = {}  # start_frame → list of dets
-        for det in all_detections:
-            ws = det['window_start']
-            if ws not in window_det_map:
-                window_det_map[ws] = []
-            window_det_map[ws].append(det)
-
-        per_window_preds = []
-        crop_origins = []
-        video_resolutions = []
-        window_ranges = []
-        for s in starts:
-            per_window_preds.append(window_det_map.get(s, []))
-            crop_origins.append((0, 0))  # full-frame → no crop offset
-            video_resolutions.append((vid_height, vid_width))
-            window_ranges.append((s, min(s + window_size, total_frames)))
-
-        v_names = [video_name] * len(per_window_preds)
-
-        # ── Overlap averaging (same as annotation path) ──
-        # With temporal-overlap-aware denominator, this works correctly
-        # for full-frame: only ~2 temporally overlapping windows affect
-        # the denominator, not the total number of windows.
-        n_before = sum(len(w) for w in per_window_preds)
-        per_window_preds = average_overlapping_predictions(
-            per_window_preds, crop_origins, v_names,
-            window_ranges=window_ranges,
-            video_fps={video_name: vid_fps},
-        )
-        n_after = sum(len(w) for w in per_window_preds)
-        if n_before != n_after:
-            print(f"  Overlap averaging: {n_before} → {n_after} detections", flush=True)
-
-        predicted_runs = cross_window_cluster_predictions(
-            per_window_preds, crop_origins, v_names, video_resolutions,
-            video_fps={video_name: vid_fps},
-            spatial_threshold=config['post_process']['spatial_threshold'],
-            temporal_threshold_sec=config['post_process'].get('temporal_threshold_ms', 300) / 1000.0,
-            confidence_threshold=config['post_process']['confidence_threshold'],
-            min_samples=config['post_process'].get('min_samples', 1),
-            mode=config['post_process'].get('mode', 'mean'),
-            direction_threshold_deg=config['post_process'].get('direction_threshold_deg', 30.0),
-            bee_size_multiplier=config['post_process'].get('bee_size_multiplier'),
-        )
-
-        # Convert normalized [0,1] → pixel space for frontend rendering
-        post_preds = []
-        for pred in predicted_runs.get(video_name, []):
-            post_preds.append({
-                'position': [pred['position'][0] * vid_width, pred['position'][1] * vid_height],
-                'direction': pred['direction'],
-                'temporal_offsets': pred['temporal_offsets'],
-                'confidence': pred['confidence'],
-                'n_detections': pred.get('n_detections', 1),
-            })
-
-        # Ensure JSON serializable
-        def _to_native(obj):
-            if isinstance(obj, dict):
-                return {k: _to_native(v) for k, v in obj.items()}
-            elif isinstance(obj, (list, tuple)):
-                return [_to_native(v) for v in obj]
-            elif isinstance(obj, np.integer):
-                return int(obj)
-            elif isinstance(obj, np.floating):
-                return float(obj)
-            elif isinstance(obj, np.ndarray):
-                return obj.tolist()
-            return obj
-
-        all_detections = [_to_native(d) for d in all_detections]
-        post_preds = [_to_native(d) for d in post_preds]
+        names = [video_name] * len(per_window)
+        origins, resolutions = [(0, 0)] * len(per_window), [(h, w)] * len(per_window)
+        pooled = average_if_enabled(pp, per_window, origins, names, window_ranges=ranges, video_fps={video_name: fps})
+        runs = cross_window_cluster_predictions(
+            pooled, origins, names, resolutions, video_fps={video_name: fps},
+            spatial_threshold=pp['spatial_threshold'],
+            temporal_threshold_sec=pp.get('temporal_threshold_ms', 300) / 1000.0,
+            confidence_threshold=pp['confidence_threshold'], min_samples=pp.get('min_samples', 1),
+            mode=pp.get('mode', 'mean'), direction_threshold_deg=pp.get('direction_threshold_deg', 30.0),
+            bee_size_multiplier=pp.get('bee_size_multiplier'), **cluster_options(pp),
+        ).get(video_name, [])
+        raw = [det for dets in per_window for det in dets]
+        print(f"  {video_name}: {len(raw)} detections in {len(per_window)} windows -> {len(runs)} runs", flush=True)
 
         result = {
-            'raw': all_detections,
-            'averaged': post_preds,
-            'n_windows': total_windows,
-            'video_info': {
-                'width': vid_width, 'height': vid_height,
-                'total_frames': total_frames, 'fps': vid_fps,
-            },
+            'raw': _eval_metrics_to_native(raw),
+            'averaged': _eval_metrics_to_native([
+                {**r, 'position': [r['position'][0] * w, r['position'][1] * h]} for r in runs]),
+            'n_windows': len(per_window),
+            'video_info': {'width': w, 'height': h, 'total_frames': n_frames, 'fps': fps},
             # Cache for re-clustering via /api/cluster/
-            '_crop_space_preds': per_window_preds,
-            '_crop_origins': crop_origins,
-            '_video_resolutions': video_resolutions,
-            '_video_fps': vid_fps,
-            '_original_h': vid_height,
-            '_original_w': vid_width,
+            '_crop_space_preds': pooled,
+            '_crop_origins': origins,
+            '_video_resolutions': resolutions,
+            '_video_fps': fps,
+            '_original_h': h,
+            '_original_w': w,
         }
-
-        print(f"  {video_name}: {len(all_detections)} raw → {len(post_preds)} post-processed")
-
+        stored_predictions(self.engine, 'fullframe', video_name, result)
         with self._lock:
             self._cache[video_name] = result
-        del self._progress[video_name]
-
         return result
-
-    def _decode_output(self, output, start_frame, end_frame,
-                       frame_width, frame_height, pad_h, pad_w,
-                       window_size, confidence_threshold=0.001, max_dets=200):
-        """Decode model output grid to pixel-space detections.
-
-        Handles non-square grids (grid_h ≠ grid_w) for full-frame inference.
-        The padded pixels are excluded by limiting decoded coordinates
-        to the original frame dimensions.
-        """
-        import torch
-
-        det = output[0]  # (grid_h, grid_w, max_det, 7)
-        grid_h, grid_w = det.shape[0], det.shape[1]
-
-        # Padded dimensions that were fed to the model
-        padded_w = frame_width + pad_w
-        padded_h = frame_height + pad_h
-
-        cell_w = padded_w / grid_w
-        cell_h = padded_h / grid_h
-
-        detections = []
-        for i in range(grid_h):
-            for j in range(grid_w):
-                for k in range(det.shape[2]):
-                    d = det[i, j, k].detach().cpu()
-                    conf = torch.sigmoid(d[0]).item()
-
-                    if conf > confidence_threshold:
-                        norm_x = d[1].item()
-                        norm_y = d[2].item()
-                        dir_x = d[3].item()
-                        dir_y = d[4].item()
-                        t_start = d[5].item()
-                        t_end = d[6].item()
-
-                        # Map grid cell to pixel coordinates
-                        pos_x = (j + norm_x) * cell_w
-                        pos_y = (i + norm_y) * cell_h
-
-                        # Skip detections in the padded region
-                        if pos_x >= frame_width or pos_y >= frame_height:
-                            continue
-
-                        pos_x = max(0.0, min(float(pos_x), frame_width - 1))
-                        pos_y = max(0.0, min(float(pos_y), frame_height - 1))
-
-                        # Temporal offsets → absolute frame indices
-                        abs_start = int(t_start * window_size + start_frame)
-                        abs_end = int(t_end * window_size + start_frame)
-                        abs_start = max(start_frame, min(abs_start, end_frame))
-                        abs_end = max(abs_start, min(abs_end, end_frame))
-
-                        detections.append({
-                            'confidence': float(conf),
-                            'position': [pos_x, pos_y],
-                            'direction': [float(dir_x), float(dir_y)],
-                            'grid_cell': [i, j, k],
-                            'temporal_offsets': [abs_start, abs_end],
-                            'window_start': int(start_frame),
-                            'window_end': int(end_frame),
-                        })
-
-        # Keep top-N by confidence per window
-        detections.sort(key=lambda x: x['confidence'], reverse=True)
-        return detections[:max_dets]
 
 
 sliding_inference = SlidingWindowInference(prediction_engine)
@@ -1038,7 +929,7 @@ class EvaluationEngine:
     """
 
     # Per selection: cached predictions are aligned row by row with annotations_df.
-    CACHE_PATH = os.path.join(os.path.dirname(__file__), f'.eval_cache{CACHE_TAG}.pkl')
+    CACHE_PATH = os.path.join(os.path.dirname(__file__), f'.eval_cache{EVAL_TAG}.pkl')
 
     def __init__(self):
         self._results = None          # cached final results dict
@@ -1087,13 +978,10 @@ class EvaluationEngine:
                     from src.utils.dance_eval import (
                         compute_crop_origins,
                         deduplicate_gt_dances,
-                        average_overlapping_predictions,
                         cross_window_cluster_predictions,
                         compute_dance_level_metrics,
                     )
-                    test_df = annotations_df[
-                        ~annotations_df['video_name'].isin(train_videos)
-                    ].reset_index(drop=True)
+                    test_df = validation_rows()
                     config = self._cached_config or {}
                     crop_w = config.get('data', {}).get('width', 224)
                     crop_h = config.get('data', {}).get('height', 224)
@@ -1112,8 +1000,8 @@ class EvaluationEngine:
                             video_res[vn] = res
 
                         gt_dances = deduplicate_gt_dances(test_df)
-                        averaged = average_overlapping_predictions(
-                            self._cached_preds, self._cached_crop_origins, video_names,
+                        averaged = average_if_enabled(
+                            config.get('post_process', {}), self._cached_preds, self._cached_crop_origins, video_names,
                             video_fps=video_fps,
                         )
                         pp = config.get('post_process', {})
@@ -1128,10 +1016,10 @@ class EvaluationEngine:
                             mode=pp.get('mode', 'mean'),
                             direction_threshold_deg=pp.get('direction_threshold_deg', 30.0),
                             bee_size_multiplier=pp.get('bee_size_multiplier'),
+                            **cluster_options(pp),
                         )
                         dance_metrics = compute_dance_level_metrics(
-                            predicted_runs, gt_dances, video_res,
-                        )
+                            predicted_runs, gt_dances, video_res, **dance_thresholds())
                         self._results['dance'] = _eval_metrics_to_native(dance_metrics)
                         print(f"  🔧 Recomputed dance metrics: "
                               f"mAP={dance_metrics['comprehensive']['map']:.3f}, "
@@ -1264,9 +1152,7 @@ class EvaluationEngine:
             self._progress['stage'] = 'loading'
             self._progress['message'] = 'Building validation dataset…'
 
-            test_df = annotations_df[
-                ~annotations_df['video_name'].isin(train_videos)
-            ].reset_index(drop=True)
+            test_df = validation_rows()
 
             test_transform = T.Compose([
                 T.ToPILImage(),
@@ -1404,7 +1290,7 @@ class EvaluationEngine:
             )
 
             test_preds = yolo_to_img_space_vectorized(
-                all_outputs,
+                filter_peaks(config, all_outputs),
                 all_starts=all_starts,
                 all_ends=all_ends,
                 confidence_threshold=config['eval']['confidence_threshold'],
@@ -1470,7 +1356,6 @@ class EvaluationEngine:
             from src.utils.dance_eval import (
                 compute_crop_origins,
                 deduplicate_gt_dances,
-                average_overlapping_predictions,
                 cross_window_cluster_predictions,
                 compute_dance_level_metrics,
             )
@@ -1502,8 +1387,8 @@ class EvaluationEngine:
             gt_dances = deduplicate_gt_dances(test_df)
 
             # Average overlapping windows BEFORE clustering
-            averaged_preds = average_overlapping_predictions(
-                test_preds, crop_origins, all_video_names,
+            averaged_preds = average_if_enabled(
+                config['post_process'], test_preds, crop_origins, all_video_names,
                 video_fps=video_fps,
             )
             n_before = sum(len(w) for w in test_preds)
@@ -1523,13 +1408,13 @@ class EvaluationEngine:
                 mode=config['post_process'].get('mode', 'mean'),
                 direction_threshold_deg=config['post_process'].get('direction_threshold_deg', 30.0),
                 bee_size_multiplier=config['post_process'].get('bee_size_multiplier'),
+                **cluster_options(config['post_process']),
             )
 
             dance_metrics = compute_dance_level_metrics(
                 predicted_runs,
                 gt_dances,
-                video_res,
-            )
+                video_res, **dance_thresholds())
 
             n_pred_runs = sum(len(v) for v in predicted_runs.values())
             n_gt_dances = sum(len(v) for v in gt_dances.values())
@@ -1646,7 +1531,6 @@ class EvaluationEngine:
         """
         from src.utils.dance_eval import (
             deduplicate_gt_dances,
-            average_overlapping_predictions,
             cross_window_cluster_predictions,
             compute_dance_level_metrics,
         )
@@ -1686,10 +1570,10 @@ class EvaluationEngine:
             for vn, res in zip(all_video_names, original_res):
                 video_res[vn] = res
             gt_dances = deduplicate_gt_dances(
-                annotations_df[~annotations_df['video_name'].isin(train_videos)].reset_index(drop=True)
+                validation_rows()
             )
-            averaged_preds = average_overlapping_predictions(
-                test_preds, crop_origins, all_video_names,
+            averaged_preds = average_if_enabled(
+                config['post_process'], test_preds, crop_origins, all_video_names,
                 video_fps=self._cached_video_fps,
             )
             self._rc_cache = {
@@ -1713,10 +1597,11 @@ class EvaluationEngine:
             mode=pp.get('mode', 'mean'),
             direction_threshold_deg=pp.get('direction_threshold_deg', 30.0),
             bee_size_multiplier=pp.get('bee_size_multiplier'),  # None = unchanged default behavior
+            **cluster_options(config['post_process']),
         )
 
         # 3. Dance-level metrics
-        dance_metrics = compute_dance_level_metrics(predicted_runs, gt_dances, video_res)
+        dance_metrics = compute_dance_level_metrics(predicted_runs, gt_dances, video_res, **dance_thresholds())
 
         elapsed = _time.time() - t0
 
@@ -1966,38 +1851,25 @@ def api_cluster(video_name):
     """
     from src.utils.dance_eval import cross_window_cluster_predictions
 
-    # Get cached crop-space predictions (stored by _run_inference)
-    cached = prediction_engine._cache.get(video_name)
-    crop_space_preds = None
-    crop_origins = None
-    video_resolutions = None
-    video_fps_val = 15.0
-    orig_h, orig_w = 480, 640
-
-    if cached:
-        crop_space_preds = cached.get('_crop_space_preds')
-        crop_origins = cached.get('_crop_origins')
-        video_resolutions = cached.get('_video_resolutions')
-        video_fps_val = cached.get('_video_fps', 15.0)
-        orig_h = cached.get('_original_h', 480)
-        orig_w = cached.get('_original_w', 640)
-
-    if crop_space_preds is None:
-        # Fallback: check sliding window inference cache
-        sw_cached = sliding_inference.get_results(video_name)
-        if sw_cached:
-            crop_space_preds = sw_cached.get('_crop_space_preds')
-            crop_origins = sw_cached.get('_crop_origins')
-            video_resolutions = sw_cached.get('_video_resolutions')
-            video_fps_val = sw_cached.get('_video_fps', 15.0)
-            orig_h = sw_cached.get('_original_h', 480)
-            orig_w = sw_cached.get('_original_w', 640)
+    params = request.get_json() or {}
+    # source: 'crops' (windows at the annotations) or 'fullframe' (whole video); external videos only have the latter
+    cached, pp_block = prediction_engine._cache.get(video_name), 'post_process'
+    if params.get('source') == 'fullframe' or (cached is None and params.get('source') != 'crops'):
+        cached, pp_block = sliding_inference.get_results(video_name), 'post_process_fullvideo'
+    cached = cached or {}
+    pp = prediction_engine.config or {}
+    pp = pp.get(pp_block) or pp.get('post_process', {})
+    crop_space_preds = cached.get('_crop_space_preds')
+    crop_origins = cached.get('_crop_origins')
+    video_resolutions = cached.get('_video_resolutions')
+    video_fps_val = cached.get('_video_fps', 15.0)
+    orig_h = cached.get('_original_h', 480)
+    orig_w = cached.get('_original_w', 640)
 
     if crop_space_preds is None:
         return jsonify({"error": "No cached predictions for this video. Run inference first."}), 404
 
     # Parse clustering parameters from request body (same units as eval page)
-    params = request.get_json() or {}
     spatial_threshold = float(params.get('spatial_threshold', 30.0))
     temporal_threshold_ms = float(params.get('temporal_threshold_ms', 300))
     confidence_threshold = float(params.get('confidence_threshold', 0.0))
@@ -2025,6 +1897,7 @@ def api_cluster(video_name):
         mode=mode,
         direction_threshold_deg=direction_threshold_deg,
         bee_size_multiplier=bee_size_multiplier,
+        **cluster_options(pp),
     )
 
     # Convert normalized [0,1] → pixel space for frontend canvas rendering
@@ -2039,7 +1912,7 @@ def api_cluster(video_name):
         })
 
     # Also provide the raw predictions (frame-space) for overlay
-    raw_preds = cached.get('raw', []) if cached else []
+    raw_preds = cached.get('raw', [])
 
     # Convert numpy types for JSON serialization
     def _to_native(obj):
@@ -2495,7 +2368,9 @@ def api_config_post_process():
     try:
         with open(CONFIG_PATH) as f:
             config = yaml.safe_load(f)
-        return jsonify({"post_process": config.get("post_process", {})})
+        crops = config.get("post_process", {})
+        return jsonify({"post_process": crops,
+                        "post_process_fullvideo": config.get("post_process_fullvideo") or crops})
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
@@ -2632,14 +2507,11 @@ def api_eval_video(video_name):
     # ── Dance-level data (from cached eval results) ──
     from src.utils.dance_eval import (
         deduplicate_gt_dances,
-        average_overlapping_predictions,
         cross_window_cluster_predictions,
     )
 
     # GT dances for this video
-    test_df = annotations_df[
-        ~annotations_df['video_name'].isin(train_videos)
-    ].reset_index(drop=True)
+    test_df = validation_rows()
     gt_dances_all = deduplicate_gt_dances(test_df)
     gt_dances_video = gt_dances_all.get(video_name, [])
 
@@ -2647,15 +2519,15 @@ def api_eval_video(video_name):
     # Allow query-param overrides for re-clustering
     from flask import request as _req
     spatial_th = float(_req.args.get('spatial_threshold', config['post_process']['spatial_threshold']))
-    temporal_th_ms = float(_req.args.get('temporal_threshold_ms', config['post_process']['temporal_threshold']))
+    temporal_th_ms = float(_req.args.get('temporal_threshold_ms', config['post_process'].get('temporal_threshold_ms', 300)))
     conf_th = float(_req.args.get('confidence_threshold', config['post_process']['confidence_threshold']))
-    min_samp = int(_req.args.get('min_samples', 1))
+    min_samp = int(_req.args.get('min_samples', config['post_process'].get('min_samples', 1)))
     dir_th_deg = float(_req.args.get('direction_threshold_deg', config['post_process'].get('direction_threshold_deg', 30.0)))
 
     if v_origins and v_res:
         v_names = [video_name] * len(indices)
-        averaged = average_overlapping_predictions(
-            v_preds, v_origins, v_names, video_fps={video_name: fps},
+        averaged = average_if_enabled(
+            config['post_process'], v_preds, v_origins, v_names, video_fps={video_name: fps},
         )
         predicted_runs_dict = cross_window_cluster_predictions(
             averaged, v_origins, v_names, v_res,
@@ -2666,6 +2538,8 @@ def api_eval_video(video_name):
             min_samples=min_samp,
             mode=config['post_process'].get('mode', 'mean'),
             direction_threshold_deg=dir_th_deg,
+            bee_size_multiplier=config['post_process'].get('bee_size_multiplier'),
+            **cluster_options(config['post_process']),
         )
         predicted_runs = predicted_runs_dict.get(video_name, [])
     else:
@@ -2897,7 +2771,7 @@ def api_external_videos():
 
 @app.route("/api/infer/<path:video_name>", methods=["POST"])
 def api_infer(video_name):
-    """Run sliding-window inference on an external video.
+    """Run sliding-window inference on a whole video, annotated or external.
     Returns results synchronously (may take minutes for long videos).
     """
     if not prediction_engine.is_loaded:
@@ -2910,7 +2784,7 @@ def api_infer(video_name):
         return jsonify({"error": f"Video not found: {video_name}"}), 404
 
     data = request.get_json() or {}
-    temporal_stride = int(data.get('temporal_stride', 8))
+    temporal_stride = int(data.get('temporal_stride', 4))
 
     try:
         result = sliding_inference.run_inference(video_name, temporal_stride=temporal_stride)
@@ -3345,7 +3219,7 @@ def api_pipeline(video_name):
         end_frame = meta['end_frame']
         crop_size = (config['data']['width'], config['data']['height'])
         decoded = yolo_to_img_space_vectorized(
-            output, np.array([start_frame]), np.array([end_frame]),
+            filter_peaks(config, output), np.array([start_frame]), np.array([end_frame]),
             window_size=config['data']['window_size'],
             confidence_threshold=0.001,
             original_size=crop_size,

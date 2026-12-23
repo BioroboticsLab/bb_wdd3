@@ -20,15 +20,19 @@
     <button class="btn" id="btn-annotations" title="Toggle annotations (A)">👁 Annotations</button>
     <button class="btn" id="btn-predictions" title="Toggle predictions (P)">🔮 Predictions</button>
     <div class="pred-controls" id="pred-controls" style="display:none;">
+      <select class="pred-mode-select" id="pred-source-select" title="What the model gets to see">
+        <option value="crops" selected>Crops at annotations</option>
+        <option value="fullframe">Whole video</option>
+      </select>
       <select class="pred-mode-select" id="pred-mode-select" title="Prediction view mode">
         <option value="raw">Raw (decoded)</option>
         <option value="averaged" selected>Averaged</option>
-        <option value="clustered">🔗 Clustered</option>
+        <option value="clustered">🔗 Runs (clustered)</option>
       </select>
       <div class="pred-conf-group">
         <input type="range" class="pred-conf-slider" id="pred-conf-slider"
-               min="0" max="1" step="0.05" value="0.5" title="Confidence threshold">
-        <span class="pred-conf-label" id="pred-conf-label">≥ 50%</span>
+               min="0" max="1" step="0.05" value="0.3" title="Confidence threshold">
+        <span class="pred-conf-label" id="pred-conf-label">≥ 30%</span>
       </div>
       <span class="ckpt-badge" id="ckpt-badge"></span>
       <button class="btn device-toggle" id="btn-device" title="Toggle inference device (GPU ↔ CPU)" style="display:none;">⚡ GPU</button>
@@ -174,7 +178,7 @@
                   Spatial ε <span class="cluster-slider-val" id="cl-spatial-val">30</span> ref-px
                 </label>
                 <input type="range" class="cluster-slider" id="cl-spatial"
-                       min="5" max="200" step="1" value="30">
+                       min="5" max="200" step="0.1" value="30">
                 <span style="font-size:9px;color:var(--text-muted);margin-top:1px;">at 1000px ref width</span>
               </div>
               <div class="cluster-slider-group">
@@ -182,14 +186,14 @@
                   Temporal ε <span class="cluster-slider-val" id="cl-temporal-val">300</span> ms
                 </label>
                 <input type="range" class="cluster-slider" id="cl-temporal"
-                       min="50" max="5000" step="50" value="300">
+                       min="50" max="5000" step="1" value="300">
               </div>
               <div class="cluster-slider-group">
                 <label class="cluster-slider-label">
                   Min confidence <span class="cluster-slider-val" id="cl-conf-val">0.00</span>
                 </label>
                 <input type="range" class="cluster-slider" id="cl-conf"
-                       min="0" max="1" step="0.01" value="0">
+                       min="0" max="1" step="0.0005" value="0">
               </div>
               <div class="cluster-slider-group">
                 <label class="cluster-slider-label">
@@ -212,7 +216,7 @@
                   <input type="checkbox" id="cl-bee-aware"> Bee-size aware
                 </label>
                 <input type="range" class="cluster-slider" id="cl-bee-n"
-                       min="0.1" max="20" step="0.1" value="0.5" disabled>
+                       min="0.1" max="20" step="0.01" value="0.5" disabled>
                 <span style="font-size:9px;color:var(--text-muted);margin-top:1px;">N = <span class="cluster-slider-val" id="cl-bee-n-val">0.5</span> bee-lengths apart still counts as the same dance</span>
               </div>
               <div class="cluster-action-row">
@@ -280,7 +284,7 @@ const state = {
   showAnnotations: true,
   showPredictions: false,
   predictionMode: 'averaged', // 'raw', 'averaged', or 'clustered'
-  predConfThreshold: 0.5, // confidence threshold for display
+  predConfThreshold: 0.3, // confidence threshold for display
   predictions: null,      // { raw: [...], averaged: [...] }
   predictionsLoading: false,
   clusterData: null,      // { raw, consolidated, n_clusters, n_noise, params }
@@ -303,6 +307,8 @@ const state = {
   showAugmented: false,
   lastModelView: null,    // cached model view response
   // External video inference
+  predSource: 'crops',     // 'crops' (windows at the annotations) or 'fullframe' (whole video)
+  postProcess: {},         // config blocks: post_process, post_process_fullvideo
   isExternalVideo: false,  // true when viewing an external (unannotated) video
   externalVideos: [],      // [{video_name, width, height, ...}]
   inferenceRunning: false, // true while inference is in progress
@@ -469,18 +475,23 @@ async function selectRecording(baseId) {
     el.addEventListener('click', () => selectVideo(el.dataset.video));
   });
 
-  // Auto-select first available variant
-  const first = rec.variants.find(v => v.exists);
+  // Auto-select the native frame rate copy with a width closest to 1000 (the tier used for evaluation)
+  const rank = v => (v.fps_tag === 'native' ? 0 : 1e6) + Math.abs((v.width || 0) - 1000);
+  const first = rec.variants.filter(v => v.exists).sort((a, b) => rank(a) - rank(b))[0];
   if (first) selectVideo(first.video_name);
 }
 
 // ==========================================================================
 //  Select video → load info + annotations + frame
 // ==========================================================================
+const usesFullFrame = () => state.isExternalVideo || state.predSource === 'fullframe';
+
 async function selectVideo(videoName, isExternal = false) {
   stopPlayback();
   state.currentVideo = videoName;
+  const wasFullFrame = usesFullFrame();
   state.isExternalVideo = isExternal;
+  if (usesFullFrame() !== wasFullFrame) syncClusterParams();
   state.frameCache.clear();
   state.pendingLoads.clear();
   state.focusedRunIdx = -1; // reset zoom focus
@@ -533,7 +544,7 @@ async function selectVideo(videoName, isExternal = false) {
     prefetchAround(state.currentFrame);
 
     // Auto-fetch predictions if toggle is on (only for annotated videos)
-    if (state.showPredictions && !state.isExternalVideo) {
+    if (state.showPredictions && !usesFullFrame()) {
       fetchPredictions().then(() => {
         if (state.currentVideo) loadAndRenderFrame(state.currentFrame);
         renderTimeline();
@@ -543,24 +554,7 @@ async function selectVideo(videoName, isExternal = false) {
     // Show/hide inference controls for external videos  
     updateInferControls();
 
-    // If external video has cached results, load them automatically
-    if (state.isExternalVideo) {
-      try {
-        const cached = await fetch(`/api/infer/${videoName}/results`);
-        if (cached.ok) {
-          const data = await cached.json();
-          state.predictions = { raw: data.raw, averaged: data.averaged };
-          state.showPredictions = true;
-          state.checkpointInfo = data.checkpoint;
-          $('#btn-predictions').classList.add('active');
-          $('#pred-controls').style.display = 'flex';
-          updateCheckpointBadge();
-          loadAndRenderFrame(state.currentFrame);
-          renderTimeline();
-          console.log(`Loaded cached inference: ${data.raw.length} raw, ${data.averaged.length} averaged`);
-        }
-      } catch (e) { /* no cached results yet */ }
-    }
+    if (usesFullFrame()) await loadFullFrameResults();
 
     // Auto-refresh pipeline inspector if open
     if (state.showPipeline) {
@@ -1097,6 +1091,7 @@ function renderTimeline() {
 
       for (let ci = 0; ci < state.clusterData.consolidated.length; ci++) {
         const c = state.clusterData.consolidated[ci];
+        if (c.confidence < state.predConfThreshold) continue;
         const [tStart, tEnd] = c.temporal_offsets;
         const color = CLUSTER_COLORS[ci % CLUSTER_COLORS.length];
         const x1 = tStart / state.totalFrames * W;
@@ -1472,16 +1467,37 @@ async function togglePredictions() {
   if (state.currentVideo) loadAndRenderFrame(state.currentFrame);
 }
 
+// Show the whole-video results of the current video if the server has them
+async function loadFullFrameResults() {
+  const resp = await fetch(`/api/infer/${state.currentVideo}/results`);
+  if (!resp.ok) return;  // not computed yet: "Run Inference" does it
+  const data = await resp.json();
+  state.predictions = { raw: data.raw, averaged: data.averaged };
+  state.checkpointInfo = data.checkpoint;
+  state.showPredictions = true;
+  $('#btn-predictions').classList.add('active');
+  $('#pred-controls').style.display = 'flex';
+  updateCheckpointBadge();
+  if (state.predictionMode === 'clustered') await fetchClusterData();
+  updateInferControls();
+  loadAndRenderFrame(state.currentFrame);
+  renderTimeline();
+}
+
 async function fetchPredictions() {
   if (!state.currentVideo) return;
+  if (usesFullFrame()) return loadFullFrameResults();
   state.predictionsLoading = true;
   $('#pred-loading').style.display = 'inline';
 
   try {
-    const data = await api(`/api/predictions/${state.currentVideo}`);
+    const video = state.currentVideo;
+    const data = await api(`/api/predictions/${video}`);
+    if (video !== state.currentVideo || usesFullFrame()) return;
     state.predictions = { raw: data.raw, averaged: data.averaged };
     state.checkpointInfo = data.checkpoint;
     updateCheckpointBadge();
+    if (state.predictionMode === 'clustered') await fetchClusterData();
     console.log(`Predictions loaded: ${data.raw.length} raw, ${data.averaged.length} averaged (${data.n_windows} windows)`);
   } catch (err) {
     console.error('Failed to fetch predictions:', err);
@@ -1559,6 +1575,17 @@ async function toggleDevice() {
 $('#btn-device').addEventListener('click', toggleDevice);
 
 $('#btn-predictions').addEventListener('click', togglePredictions);
+
+$('#pred-source-select').addEventListener('change', async (e) => {
+  state.predSource = e.target.value;
+  state.predictions = null;
+  state.clusterData = null;
+  syncClusterParams();
+  updateInferControls();
+  await fetchPredictions();
+  if (state.currentVideo) loadAndRenderFrame(state.currentFrame);
+  renderTimeline();
+});
 
 $('#pred-mode-select').addEventListener('change', (e) => {
   state.predictionMode = e.target.value;
@@ -2546,7 +2573,7 @@ async function selectExternalVideo(videoName) {
 }
 
 function updateInferControls() {
-  const show = state.isExternalVideo && state.currentVideo;
+  const show = usesFullFrame() && state.currentVideo;
   $('#infer-controls').style.display = show ? 'flex' : 'none';
   if (show) {
     const hasResults = state.predictions !== null;
@@ -2592,7 +2619,7 @@ async function runInference() {
     const resp = await fetch(`/api/infer/${videoName}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ temporal_stride: 8 }),
+      body: JSON.stringify({ temporal_stride: 4 }),
     });
 
     clearInterval(pollId);
@@ -2603,6 +2630,7 @@ async function runInference() {
     }
 
     const data = await resp.json();
+    if (videoName !== state.currentVideo || !usesFullFrame()) return;  // kept on the server
     state.predictions = { raw: data.raw, averaged: data.averaged };
     state.checkpointInfo = data.checkpoint;
     state.showPredictions = true;
@@ -2617,6 +2645,8 @@ async function runInference() {
     console.log(`Inference complete: ${data.raw.length} raw → ${data.averaged.length} averaged (${data.n_windows} windows)`);
 
     // Refresh display
+    state.clusterData = null;
+    if (state.predictionMode === 'clustered') await fetchClusterData();
     loadAndRenderFrame(state.currentFrame);
     renderTimeline();
 
@@ -2659,7 +2689,7 @@ async function fetchClusterData(params) {
     const resp = await fetch(`/api/cluster/${state.currentVideo}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(p),
+      body: JSON.stringify({ ...p, source: usesFullFrame() ? 'fullframe' : 'crops' }),
     });
     if (!resp.ok) {
       const err = await resp.json();
@@ -2743,6 +2773,7 @@ function drawClusteredPredictions(ctx, frameIdx, zoomLevel) {
   // Pass 2: draw centroid diamonds with direction arrows
   for (let ci = 0; ci < d.consolidated.length; ci++) {
     const c = d.consolidated[ci];
+    if (c.confidence < state.predConfThreshold) continue;
     const [tStart, tEnd] = c.temporal_offsets;
     const isActive = frameIdx >= tStart && frameIdx <= tEnd;
     const isGhost = !isActive && frameIdx >= (tStart - pad) && frameIdx <= (tEnd + pad);
@@ -2795,7 +2826,7 @@ function drawClusteredPredictions(ctx, frameIdx, zoomLevel) {
 
       // Label: cluster index + member count
       const fontSize = Math.max(10 * s, 4 * resScale);
-      const label = `C${ci} (${c.n_detections || 1})`;
+      const label = `C${ci} ${(c.confidence * 100).toFixed(0)}% (${c.n_detections || 1})`;
       ctx.font = `bold ${fontSize}px Inter`;
       ctx.textAlign = 'left';
       const lx = cx + 10 * s;
@@ -2838,7 +2869,7 @@ $('#cl-temporal').addEventListener('input', (e) => {
   $('#cl-temporal-val').textContent = e.target.value;
 });
 $('#cl-conf').addEventListener('input', (e) => {
-  $('#cl-conf-val').textContent = parseFloat(e.target.value).toFixed(2);
+  $('#cl-conf-val').textContent = e.target.value;
 });
 $('#cl-minsamp').addEventListener('input', (e) => {
   $('#cl-minsamp-val').textContent = e.target.value;
@@ -2865,7 +2896,7 @@ $('#cl-apply').addEventListener('click', async () => {
     confidence_threshold: parseFloat($('#cl-conf').value),
     min_samples: parseInt($('#cl-minsamp').value),
     direction_threshold_deg: parseFloat($('#cl-dirthresh').value),
-    mode: 'median',
+    mode: state.clusterParams.mode,
     bee_size_multiplier: $('#cl-bee-aware').checked ? parseFloat($('#cl-bee-n').value) : null,
   };
 
@@ -2900,6 +2931,51 @@ $('#cl-reset').addEventListener('click', () => {
 });
 
 
+// Cluster sliders from the config block of the current prediction source
+function syncClusterParams() {
+  const pc = state.postProcess[usesFullFrame() ? 'post_process_fullvideo' : 'post_process'] || {};
+  if (pc.spatial_threshold != null) {
+    $('#cl-spatial').value = pc.spatial_threshold;
+    $('#cl-spatial-val').textContent = pc.spatial_threshold;
+  }
+  if (pc.temporal_threshold_ms != null) {
+    $('#cl-temporal').value = pc.temporal_threshold_ms;
+    $('#cl-temporal-val').textContent = pc.temporal_threshold_ms;
+  } else if (pc.temporal_threshold != null) {
+    // Legacy: convert frames (at ~30fps) to ms
+    const ms = Math.round(pc.temporal_threshold / 30.0 * 1000);
+    $('#cl-temporal').value = ms;
+    $('#cl-temporal-val').textContent = ms;
+  }
+  if (pc.confidence_threshold != null) {
+    $('#cl-conf').value = pc.confidence_threshold;
+    $('#cl-conf-val').textContent = pc.confidence_threshold;
+  }
+  if (pc.min_samples != null) {
+    $('#cl-minsamp').value = pc.min_samples;
+    $('#cl-minsamp-val').textContent = pc.min_samples;
+  }
+  if (pc.direction_threshold_deg != null) {
+    $('#cl-dirthresh').value = pc.direction_threshold_deg;
+    $('#cl-dirthresh-val').textContent = pc.direction_threshold_deg;
+  }
+  if (pc.bee_size_multiplier != null) {
+    $('#cl-bee-aware').checked = true;
+    $('#cl-bee-n').disabled = false;
+    $('#cl-bee-n').value = pc.bee_size_multiplier;
+    $('#cl-bee-n-val').textContent = pc.bee_size_multiplier;
+  }
+  state.clusterParams = {
+    spatial_threshold: parseFloat($('#cl-spatial').value),
+    temporal_threshold_ms: parseFloat($('#cl-temporal').value),
+    confidence_threshold: parseFloat($('#cl-conf').value),
+    min_samples: parseInt($('#cl-minsamp').value),
+    direction_threshold_deg: parseFloat($('#cl-dirthresh').value),
+    mode: pc.mode || 'median',
+    bee_size_multiplier: $('#cl-bee-aware').checked ? parseFloat($('#cl-bee-n').value) : null,
+  };
+}
+
 // ==========================================================================
 //  Init
 // ==========================================================================
@@ -2930,48 +3006,12 @@ $('#cl-reset').addEventListener('click', () => {
 
   // Sync cluster panel sliders with the current on-disk post_process config
   try {
-    const cfg = await api('/api/config/post_process');
-    const pc = cfg.post_process || {};
-    if (pc.spatial_threshold != null) {
-      $('#cl-spatial').value = pc.spatial_threshold;
-      $('#cl-spatial-val').textContent = pc.spatial_threshold;
+    state.postProcess = await api('/api/config/post_process');
+    syncClusterParams();
+    if (state.postProcess.post_process.average_overlapping === false) {
+      // nothing is averaged with this config, so show the final runs
+      state.predictionMode = $('#pred-mode-select').value = 'clustered';
     }
-    if (pc.temporal_threshold_ms != null) {
-      $('#cl-temporal').value = pc.temporal_threshold_ms;
-      $('#cl-temporal-val').textContent = pc.temporal_threshold_ms;
-    } else if (pc.temporal_threshold != null) {
-      // Legacy: convert frames (at ~30fps) to ms
-      const ms = Math.round(pc.temporal_threshold / 30.0 * 1000);
-      $('#cl-temporal').value = ms;
-      $('#cl-temporal-val').textContent = ms;
-    }
-    if (pc.confidence_threshold != null) {
-      $('#cl-conf').value = pc.confidence_threshold;
-      $('#cl-conf-val').textContent = parseFloat(pc.confidence_threshold).toFixed(2);
-    }
-    if (pc.min_samples != null) {
-      $('#cl-minsamp').value = pc.min_samples;
-      $('#cl-minsamp-val').textContent = pc.min_samples;
-    }
-    if (pc.direction_threshold_deg != null) {
-      $('#cl-dirthresh').value = pc.direction_threshold_deg;
-      $('#cl-dirthresh-val').textContent = pc.direction_threshold_deg;
-    }
-    if (pc.bee_size_multiplier != null) {
-      $('#cl-bee-aware').checked = true;
-      $('#cl-bee-n').disabled = false;
-      $('#cl-bee-n').value = pc.bee_size_multiplier;
-      $('#cl-bee-n-val').textContent = pc.bee_size_multiplier;
-    }
-    state.clusterParams = {
-      spatial_threshold: parseFloat($('#cl-spatial').value),
-      temporal_threshold_ms: parseFloat($('#cl-temporal').value),
-      confidence_threshold: parseFloat($('#cl-conf').value),
-      min_samples: parseInt($('#cl-minsamp').value),
-      direction_threshold_deg: parseFloat($('#cl-dirthresh').value),
-      mode: 'median',
-      bee_size_multiplier: $('#cl-bee-aware').checked ? parseFloat($('#cl-bee-n').value) : null,
-    };
   } catch (e) {
     console.log('No post_process config available, using built-in defaults');
   }

@@ -27,6 +27,9 @@ it binds `0.0.0.0`, not localhost — see [Remote access](#remote-access). To ru
 | `--checkpoint` | none | Model `.pth`. **Without it the prediction and evaluation features are disabled** and the server is a ground-truth viewer only |
 | `--device` | auto | `cuda:0`, `cpu`, … Auto picks a GPU if one is available |
 | `--external-videos` | none | Directory of unannotated video to run inference over |
+| `--config` | `configs/config.yaml` | Config of the checkpoint's run. Needed when the model options or post-processing differ from `configs/config.yaml` |
+| `--eval-videos` | all validation videos | CSV with a `video_name` column. The Evaluate page then scores only these validation videos, e.g. one copy per recording |
+| `--jpeg-quality` | `85` | Quality of the frames sent to the browser. Lower it for a slow connection |
 | `--annotations` | `data/annotations/fps_multires_clean.csv` | Load a different annotation CSV, e.g. a preview of a correction |
 | `--lab` | all | Load only these labs: `berlin`, `jerusalem`, `ucsd`, `bristol` (several allowed) |
 | `--filter` | all | Load only videos whose name contains this text, e.g. `berlin2024` or `ds15fps` |
@@ -37,8 +40,14 @@ assignment they have in the full dataset. Evaluation and optimization then cover
 videos, with a separate results cache per selection. Note that saving optimized parameters still
 writes to the shared `configs/config.yaml`.
 
-Configuration is read from `configs/config.yaml` at the repository root — in particular the
-`post_process` block, which drives every clustering control in the UI.
+Configuration is read from `configs/config.yaml` at the repository root, or from the file given with
+`--config`:
+
+- `data.split_file` and `data.same_video`: the saved train/validation split. Without `split_file` the
+  split is drawn from `train_ratio`.
+- `post_process`: clustering of the crop predictions and of the Evaluate page.
+- `post_process_fullvideo`: clustering of whole-video predictions. Without it `post_process` is used.
+- `eval.peak_filter` and `eval.dance_level`: peak filter and matching thresholds, as in training.
 
 ## Remote access
 
@@ -70,18 +79,28 @@ The right panel has three tabs:
 
 ## Predictions
 
-Toggle with the **Predictions** button or `P`. The first request for a video runs inference over it,
-which takes a while on long or high-resolution footage; results are cached per video afterwards.
+Toggle with the **Predictions** button or `P`. The first dropdown selects what the model gets to see:
 
-The dropdown selects what is drawn:
+| Source | Shows |
+|---|---|
+| **Crops at annotations** | predictions on the 224 px crops around the annotated runs. The model is told where to look |
+| **Whole video** | predictions on the whole frames of the whole video, without using the annotations. **Run Inference** computes them |
+
+Whole-video inference follows `scripts/eval_fullframe.py`: frames are shrunk to 640 px on the long
+side and a window starts every 4 frames. The settings in `post_process_fullvideo` were tuned with this.
+
+Results are stored in `viewer/.pred_cache/` and survive a restart. A retrained checkpoint, a changed
+config or, for crops, a changed annotation table is computed anew; old folders can be deleted.
+
+The second dropdown selects what is drawn:
 
 | Mode | Shows |
 |---|---|
 | **Raw (decoded)** | every per-window detection above threshold, straight out of the grid |
-| **Averaged** | detections merged across overlapping windows |
-| **Clustered** | full post-processing — DBSCAN in normalised space, producing one marker per waggle run |
+| **Averaged** | crops: detections merged across overlapping windows (the same as Raw if the config has `average_overlapping: false`). Whole video: the final runs |
+| **Runs (clustered)** | full post-processing — DBSCAN in normalised space, producing one marker per waggle run |
 
-**Clustered** is the mode that corresponds to what evaluation scores, so it is the honest one to
+**Runs (clustered)** is the mode that corresponds to what evaluation scores, so it is the honest one to
 judge quality by. Raw and Averaged are diagnostic: they show how much of the model's output the
 clustering is absorbing.
 
