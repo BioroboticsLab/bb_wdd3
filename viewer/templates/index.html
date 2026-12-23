@@ -105,6 +105,7 @@
   <aside id="right-panel">
     <div class="rp-tabs">
       <button class="rp-tab active" data-pane="annotations">📋 Annotations</button>
+      <button class="rp-tab" data-pane="review">🔮 Predictions</button>
       <button class="rp-tab" data-pane="inspector">🔬 Inspector</button>
       <button class="rp-tab" data-pane="modelview">🤖 Model</button>
     </div>
@@ -120,6 +121,22 @@
         <div id="ann-editor-container"></div>
         <div class="ann-tip" id="ann-tip">
           Click a run to jump to it. Use <kbd>N</kbd> to add new, <kbd>Delete</kbd> to remove selected.
+        </div>
+      </div>
+
+      <!-- ─── Predictions Pane: look at predicted runs, accept missing ones into the ground truth ─── -->
+      <div class="rp-pane" id="pane-review">
+        <div class="ann-header">
+          <span class="ann-count" id="rev-count"></span>
+          <label class="rev-filter"><input type="checkbox" id="rev-missing" checked> Only missing ones</label>
+        </div>
+        <div class="rev-note" id="rev-note"></div>
+        <div class="ann-list" id="rev-list"></div>
+        <div class="ann-status" id="rev-status"></div>
+        <div class="ann-tip">
+          <kbd>↓</kbd> <kbd>↑</kbd> next / previous, <kbd>Space</kbd> play in a loop, <kbd>Enter</kbd> accept into the
+          ground truth, <kbd>P</kbd> hide markers, <kbd>Esc</kbd> deselect. Wrong angle? Drag on the video in the
+          waggle direction, then <kbd>Enter</kbd>. <kbd>E</kbd> opens all fields. Double-click the video to zoom in anywhere.
         </div>
       </div>
 
@@ -300,8 +317,11 @@ const state = {
   playbackSpeed: 1.0,
   zoomLevel: 1,           // 1, 2, 4, or 8
   focusedRunIdx: -1,      // which waggle run to center on (-1 = auto)
-  frameCache: new Map(),  // frame_idx → Image (loaded)
-  pendingLoads: new Set(), // frame indices currently loading
+  reviewIdx: -1,          // selected prediction, index in clusterData.consolidated (-1 = none)
+  zoomTarget: null,       // {x, y} of a double-clicked spot to center on
+  beeLength: 0,           // length of a bee in pixels of the current video
+  frameCache: new Map(),  // frame URL → Image (loaded)
+  pendingLoads: new Map(), // frame URL → Image (still loading)
   playTimerId: null,
   modelViewSeed: 42,
   showAugmented: false,
@@ -390,6 +410,7 @@ function openRightPanel(paneName) {
   // Update state flags
   state.showModelView = (paneName === 'modelview');
   state.showPipeline = (paneName === 'inspector');
+  if (paneName === 'review') openReview();
 }
 
 function closeRightPanel() {
@@ -493,8 +514,11 @@ async function selectVideo(videoName, isExternal = false) {
   state.isExternalVideo = isExternal;
   if (usesFullFrame() !== wasFullFrame) syncClusterParams();
   state.frameCache.clear();
-  state.pendingLoads.clear();
-  state.focusedRunIdx = -1; // reset zoom focus
+  shown = null;
+  cancelLoads();
+  state.focusedRunIdx = annSelectedIdx = -1; // reset zoom focus and selection
+  state.zoomTarget = null;
+  if (annEditMode) cancelAnnotation(); // its position and frames belong to the previous video
 
   // Highlight active tab
   document.querySelectorAll('.variant-tab').forEach(el => {
@@ -506,18 +530,20 @@ async function selectVideo(videoName, isExternal = false) {
 
   // Reset predictions for new video
   state.predictions = null;
-  state.clusterData = null;
+  setClusterData(null);
 
   try {
     const [info, annotations] = await Promise.all([
       api(`/api/video/${videoName}/info`),
       api(`/api/video/${videoName}/annotations`),
     ]);
+    if (videoName !== state.currentVideo) return;  // another video was selected meanwhile
 
     state.totalFrames = info.total_frames;
     state.videoWidth = info.width;
     state.videoHeight = info.height;
     state.videoFps = info.fps || 15;
+    state.beeLength = info.bee_length_px;
     state.annotations = annotations;
 
     // Native (highest) resolution for this recording, so marker sizes can
@@ -570,27 +596,45 @@ async function selectVideo(videoName, isExternal = false) {
 // ==========================================================================
 //  Frame loading & rendering
 // ==========================================================================
-function loadFrameImage(frameIdx) {
+// Zoomed in, only the visible part is loaded, in the sharpest resolution there is
+function frameUrl(frameIdx) {
+  const url = `/api/frame/${state.currentVideo}/${frameIdx}`;
+  if (state.zoomLevel === 1) return url;
+  const view = getViewport(frameIdx);
+  return `${url}?view=${(view.x / state.videoWidth).toFixed(5)},${(view.y / state.videoHeight).toFixed(5)},${state.zoomLevel}`;
+}
+
+// After a jump the frames still loading for the old place only block the connection
+function cancelLoads() {
+  for (const img of state.pendingLoads.values()) {
+    img.onload = img.onerror = null;
+    img.src = '';
+  }
+  state.pendingLoads.clear();
+}
+
+function loadFrameImage(url) {
   return new Promise((resolve, reject) => {
-    if (state.frameCache.has(frameIdx)) {
-      resolve(state.frameCache.get(frameIdx));
+    if (state.frameCache.has(url)) {
+      resolve(state.frameCache.get(url));
       return;
     }
-    if (state.pendingLoads.has(frameIdx)) {
+    if (state.pendingLoads.has(url)) {
       // Wait for existing load
       const check = () => {
-        if (state.frameCache.has(frameIdx)) resolve(state.frameCache.get(frameIdx));
+        if (state.frameCache.has(url)) resolve(state.frameCache.get(url));
+        else if (!state.pendingLoads.has(url)) reject(new Error(`Failed to load ${url}`));
         else setTimeout(check, 20);
       };
       check();
       return;
     }
 
-    state.pendingLoads.add(frameIdx);
     const img = new Image();
+    state.pendingLoads.set(url, img);
     img.onload = () => {
-      state.frameCache.set(frameIdx, img);
-      state.pendingLoads.delete(frameIdx);
+      state.frameCache.set(url, img);
+      state.pendingLoads.delete(url);
       // Evict old cache entries
       if (state.frameCache.size > 200) {
         const first = state.frameCache.keys().next().value;
@@ -599,10 +643,10 @@ function loadFrameImage(frameIdx) {
       resolve(img);
     };
     img.onerror = () => {
-      state.pendingLoads.delete(frameIdx);
-      reject(new Error(`Failed to load frame ${frameIdx}`));
+      state.pendingLoads.delete(url);
+      reject(new Error(`Failed to load ${url}`));
     };
-    img.src = `/api/frame/${state.currentVideo}/${frameIdx}`;
+    img.src = url;
   });
 }
 
@@ -610,11 +654,15 @@ async function loadAndRenderFrame(frameIdx) {
   if (!state.currentVideo) return;
   const idx = Math.max(0, Math.min(frameIdx, state.totalFrames - 1));
   state.currentFrame = idx;
+  const url = frameUrl(idx);
+  if (!state.frameCache.has(url) && !state.pendingLoads.has(url)) cancelLoads();
 
   try {
-    const img = await loadFrameImage(idx);
+    const img = await loadFrameImage(url);
+    if (url !== frameUrl(idx)) return;  // the video or the visible part changed meanwhile
     renderFrameOnCanvas(img, idx);
   } catch (err) {
+    if (url !== frameUrl(idx)) return;
     // Draw error state
     ctx.fillStyle = '#1a1a2e';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
@@ -631,8 +679,12 @@ async function loadAndRenderFrame(frameIdx) {
 
 function getZoomCenter(frameIdx) {
   // Find the best bee position to center on:
-  // Priority: active waggle > focused run > nearest ghost > first run > frame center
+  // Priority: double-clicked spot > selected prediction > focused run > active waggle > nearest ghost > first run > frame center
   const pad = Math.round(state.videoFps);
+
+  if (state.zoomTarget) return state.zoomTarget;
+  const pred = selectedPrediction();
+  if (pred) return { x: pred.position[0], y: pred.position[1] };
 
   // If user has focused a specific run, use it
   if (state.focusedRunIdx >= 0 && state.focusedRunIdx < state.annotations.length) {
@@ -665,43 +717,47 @@ function getZoomCenter(frameIdx) {
   return { x: state.videoWidth / 2, y: state.videoHeight / 2 };
 }
 
-function renderFrameOnCanvas(img, frameIdx) {
-  const Z = state.zoomLevel;
-  const vw = state.videoWidth;
-  const vh = state.videoHeight;
+// Part of the video that is visible at the current zoom, in video pixels
+function getViewport(frameIdx) {
+  const w = state.videoWidth / state.zoomLevel;
+  const h = state.videoHeight / state.zoomLevel;
+  const center = getZoomCenter(frameIdx);
+  // Clamp so we don't go outside the video
+  return {
+    x: Math.max(0, Math.min(center.x - w / 2, state.videoWidth - w)),
+    y: Math.max(0, Math.min(center.y - h / 2, state.videoHeight - h)),
+    w, h,
+  };
+}
+
+// What the canvas shows. While a new zoom level or position loads, this is still the previous picture
+let shown = null; // { img, frameIdx, view }
+
+// Mouse position on the canvas → video pixels
+function mouseToVideo(e) {
+  const rect = canvas.getBoundingClientRect();
+  const view = shown?.view || getViewport(state.currentFrame);
+  return {
+    x: view.x + (e.clientX - rect.left) / rect.width * view.w,
+    y: view.y + (e.clientY - rect.top) / rect.height * view.h,
+  };
+}
+
+function renderFrameOnCanvas(img, frameIdx, view = getViewport(frameIdx)) {
+  shown = { img, frameIdx, view };
+  const Z = Math.round(state.videoWidth / view.w);
   const cw = canvas.width;
   const ch = canvas.height;
-
-  // Scale factor: maps video coordinates → canvas pixels
-  const scaleX = cw / vw;
-  const scaleY = ch / vh;
 
   ctx.save();
   ctx.clearRect(0, 0, cw, ch);
 
-  // Transform: video coords → canvas coords, then apply zoom
-  if (Z > 1) {
-    const center = getZoomCenter(frameIdx);
-    // Viewport size in video coords
-    const viewW = vw / Z;
-    const viewH = vh / Z;
+  // Transform: visible part of the video → whole canvas
+  ctx.scale(cw / view.w, ch / view.h);
+  ctx.translate(-view.x, -view.y);
 
-    // Clamp so we don't go outside the video
-    let ox = center.x - viewW / 2;
-    let oy = center.y - viewH / 2;
-    ox = Math.max(0, Math.min(ox, vw - viewW));
-    oy = Math.max(0, Math.min(oy, vh - viewH));
-
-    // Scale video→canvas, then zoom and translate in video space
-    ctx.scale(scaleX * Z, scaleY * Z);
-    ctx.translate(-ox, -oy);
-  } else {
-    // 1× zoom: just scale video to fill canvas
-    ctx.scale(scaleX, scaleY);
-  }
-
-  // Draw image in video coordinates (0,0 to vw,vh)
-  ctx.drawImage(img, 0, 0, vw, vh);
+  // Draw image in video coordinates: the image shows exactly the visible part (see frameUrl)
+  ctx.drawImage(img, view.x, view.y, view.w, view.h);
 
   if (state.showAnnotations) {
     const gtStyle = state.showPredictions ? 'background' : 'normal';
@@ -718,6 +774,7 @@ function renderFrameOnCanvas(img, frameIdx) {
     drawCropBox(ctx, state.lastModelView.crop, Z);
   }
 
+  drawArrow(ctx);
   ctx.restore();
 
   // Zoom indicator overlay (drawn outside the transform, in canvas coords)
@@ -953,8 +1010,8 @@ function prefetchAround(center) {
   if (!state.currentVideo) return;
   for (let i = -PREFETCH_BEHIND; i <= PREFETCH_AHEAD; i++) {
     const idx = center + i;
-    if (idx >= 0 && idx < state.totalFrames && !state.frameCache.has(idx)) {
-      loadFrameImage(idx).catch(() => {}); // fire and forget
+    if (idx >= 0 && idx < state.totalFrames && !state.frameCache.has(frameUrl(idx))) {
+      loadFrameImage(frameUrl(idx)).catch(() => {}); // fire and forget
     }
   }
 }
@@ -978,7 +1035,11 @@ function startPlayback() {
 
     if (elapsed >= adjustedInterval) {
       lastTime = now - (elapsed % adjustedInterval);
-      const next = state.currentFrame + 1;
+      let next = state.currentFrame + 1;
+      const pred = selectedPrediction();
+      if (pred && next > pred.temporal_offsets[1] + state.videoFps / 2) {  // loop over the selected prediction
+        next = Math.max(0, Math.round(pred.temporal_offsets[0] - state.videoFps / 2));
+      }
       if (next >= state.totalFrames) {
         stopPlayback();
         return;
@@ -1166,6 +1227,7 @@ tlCanvas.addEventListener('click', (e) => {
 // ==========================================================================
 let annEditMode = null; // null | 'add' | 'edit'
 let annEditRunId = null;
+let annEditSource = null; // set when a prediction is adjusted before it is added
 let annSelectedIdx = -1;
 
 function renderRunList() {
@@ -1197,7 +1259,9 @@ function renderRunList() {
   list.querySelectorAll('.ann-action-btn.edit').forEach(btn => {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
-      startEditAnnotation(parseInt(btn.dataset.idx));
+      const idx = parseInt(btn.dataset.idx);
+      if (idx !== state.focusedRunIdx) jumpToRun(idx);
+      startEditAnnotation(idx);
     });
   });
   list.querySelectorAll('.ann-action-btn.delete').forEach(btn => {
@@ -1217,6 +1281,8 @@ function jumpToRun(idx) {
   const run = state.annotations[idx];
   if (!run) return;
   stopPlayback();
+  closeRunEditor();
+  clearReviewSelection();
   state.focusedRunIdx = idx;
   annSelectedIdx = idx;
   const pad = Math.round(state.videoFps);
@@ -1227,7 +1293,7 @@ function jumpToRun(idx) {
 }
 
 function updateRunListHighlight() {
-  document.querySelectorAll('.ann-item').forEach((el, i) => {
+  document.querySelectorAll('#ann-list .ann-item').forEach((el, i) => {
     const run = state.annotations[i];
     if (!run) return;
     const active = state.currentFrame >= run.waggle_start && state.currentFrame <= run.waggle_end;
@@ -1238,6 +1304,7 @@ function updateRunListHighlight() {
 
 // --- Annotation editing ---
 function startAddAnnotation() {
+  openRightPanel('annotations');
   annEditMode = 'add';
   annEditRunId = null;
   const container = $('#ann-editor-container');
@@ -1270,13 +1337,15 @@ function startAddAnnotation() {
       <div id="ann-status"></div>
     </div>
   `;
-  $('#ann-tip').innerHTML = 'Click canvas to set position. <kbd>Shift</kbd>+click for direction endpoint.';
+  $('#ann-tip').innerHTML = 'Drag from the bee in the waggle direction to set position and direction. ' + ARROW_TIP;
   document.getElementById('frame-canvas').classList.add('edit-mode');
+  redrawFrame();
 }
 
 function startEditAnnotation(idx) {
   const run = state.annotations[idx];
   if (!run) return;
+  openRightPanel('annotations');
   annEditMode = 'edit';
   annEditRunId = run.run_id;
   annSelectedIdx = idx;
@@ -1310,20 +1379,30 @@ function startEditAnnotation(idx) {
       <div id="ann-status"></div>
     </div>
   `;
-  $('#ann-tip').innerHTML = 'Click canvas to update position. <kbd>Shift</kbd>+click for direction.';
+  $('#ann-tip').innerHTML = ARROW_TIP;
   document.getElementById('frame-canvas').classList.add('edit-mode');
   updateRunListHighlight();
+  redrawFrame();
+}
+
+// An editor opened for one run is closed when another one is selected
+function closeRunEditor() {
+  if (annEditMode === 'edit' || annEditSource) cancelAnnotation();
 }
 
 function cancelAnnotation() {
   annEditMode = null;
   annEditRunId = null;
+  if (selectedPrediction()) openRightPanel('review');  // back to where the prediction was picked
+  annEditSource = null;
   $('#ann-editor-container').innerHTML = '';
   $('#ann-tip').innerHTML = 'Click a run to jump to it. Use <kbd>N</kbd> to add new, <kbd>Delete</kbd> to remove selected.';
   document.getElementById('frame-canvas').classList.remove('edit-mode');
+  redrawFrame();
 }
 
 async function saveAnnotation() {
+  if (reviewBusy) return;
   const x = parseFloat($('#ann-x').value);
   const y = parseFloat($('#ann-y').value);
   const dx = parseFloat($('#ann-dx').value);
@@ -1341,6 +1420,11 @@ async function saveAnnotation() {
   }
 
   const body = { x, y, dir_x: dx, dir_y: dy, waggle_start: start, waggle_end: end };
+  if (annEditSource) body.source = annEditSource;
+  const video = state.currentVideo;
+  const adjusted = annEditSource ? state.reviewIdx : -1;
+  const pos = reviewItems().findIndex(r => r.i === adjusted);
+  reviewBusy = true;
   try {
     let resp;
     if (annEditMode === 'add') {
@@ -1353,12 +1437,15 @@ async function saveAnnotation() {
       });
     }
     const data = await resp.json();
+    if (video !== state.currentVideo) return;
     if (data.error) { showAnnStatus(data.error, 'error'); return; }
-    showAnnStatus(annEditMode === 'add' ? `Added R${data.run_id}` : `Updated R${annEditRunId}`, 'success');
     cancelAnnotation();
     await reloadAnnotations();
+    if (adjusted >= 0) reviewNext(adjusted, pos, data.run_id);
   } catch (e) {
     showAnnStatus(e.message, 'error');
+  } finally {
+    reviewBusy = false;
   }
 }
 
@@ -1375,12 +1462,17 @@ async function deleteAnnotation(idx) {
 
 async function reloadAnnotations() {
   if (!state.currentVideo) return;
-  const runs = await api(`/api/video/${state.currentVideo}/annotations`);
+  const video = state.currentVideo;
+  const runs = await api(`/api/video/${video}/annotations`);
+  if (video !== state.currentVideo) return;
+  // the list is sorted by time, so an added or deleted run shifts the positions
+  const moved = i => runs.findIndex(r => r.run_id === state.annotations[i]?.run_id);
+  [state.focusedRunIdx, annSelectedIdx] = [moved(state.focusedRunIdx), moved(annSelectedIdx)];
   state.annotations = runs;
   renderRunList();
-  if (state.frameCache.has(state.currentFrame)) {
-    renderFrameOnCanvas(state.frameCache.get(state.currentFrame), state.currentFrame);
-  }
+  renderReviewList();
+  renderTimeline();
+  loadAndRenderFrame(state.currentFrame);
 }
 
 function showAnnStatus(msg, type) {
@@ -1391,32 +1483,325 @@ function showAnnStatus(msg, type) {
   setTimeout(() => { if (el) el.textContent = ''; }, 3000);
 }
 
-// Canvas click handlers for annotation placement
-canvas.addEventListener('click', (e) => {
-  if (!annEditMode) return;
-  const rect = canvas.getBoundingClientRect();
-  // Convert screen coords → video coords
-  const vx = (e.clientX - rect.left) / rect.width * state.videoWidth;
-  const vy = (e.clientY - rect.top) / rect.height * state.videoHeight;
+// --- Arrow on the video: drag it to correct the direction ---
+const ARROW_TIP = 'Drag on the video to turn the arrow, drag its dot to move it. <kbd>Enter</kbd> saves, <kbd>Esc</kbd> cancels.';
+let arrowDrag = null; // { from, clientX, clientY, part: 'tip' | 'dot' | 'free', run: values at the start }
 
-  if (e.shiftKey) {
-    // Set direction from current position to click point
-    const px = parseFloat($('#ann-x').value) || 0;
-    const py = parseFloat($('#ann-y').value) || 0;
-    const dx = vx - px;
-    const dy = vy - py;
-    const len = Math.sqrt(dx*dx + dy*dy) || 1;
-    if ($('#ann-dx')) $('#ann-dx').value = (dx/len).toFixed(3);
-    if ($('#ann-dy')) $('#ann-dy').value = (dy/len).toFixed(3);
-  } else {
-    // Set position
-    if ($('#ann-x')) $('#ann-x').value = vx.toFixed(1);
-    if ($('#ann-y')) $('#ann-y').value = vy.toFixed(1);
+// Run whose arrow is shown and can be dragged: the one in the editor, else the selected prediction or annotated run
+function arrowRun() {
+  if (annEditMode) {
+    const [x, y, dir_x, dir_y] = ['x', 'y', 'dx', 'dy'].map(id => parseFloat($(`#ann-${id}`).value));
+    return { x, y, dir_x, dir_y };
+  }
+  const pred = selectedPrediction();
+  if (pred) return state.showPredictions ? predictionFields(pred) : null;
+  const run = state.annotations[state.focusedRunIdx];
+  const near = run && state.currentFrame >= run.waggle_start - state.videoFps && state.currentFrame <= run.waggle_end + state.videoFps;
+  return near && state.showAnnotations ? run : null;
+}
+
+// Video pixels per screen pixel
+const screenPx = () => shown.view.w / canvas.getBoundingClientRect().width;
+
+// One bee long, but never too short to grab. null without a direction
+function arrowTip(run) {
+  const len = Math.max(state.beeLength, 40 * screenPx()) / Math.hypot(run.dir_x, run.dir_y);
+  return Number.isFinite(len) ? { x: run.x + run.dir_x * len, y: run.y + run.dir_y * len } : null;
+}
+
+function drawArrow(ctx) {
+  const run = arrowRun();
+  if (!run || isNaN(run.x) || isNaN(run.y)) return;
+  const px = screenPx();
+  const tip = arrowTip(run);
+  const color = annEditMode ? '#facc15' : '#fff';
+  ctx.save();
+  ctx.lineCap = 'round';
+  for (const [style, width] of [['rgba(0,0,0,0.6)', 4.5], [color, 2]]) {
+    ctx.strokeStyle = ctx.fillStyle = style;
+    ctx.lineWidth = width * px;
+    ctx.beginPath();
+    if (tip) {
+      const angle = Math.atan2(run.dir_y, run.dir_x);
+      ctx.moveTo(run.x - (tip.x - run.x) / 2, run.y - (tip.y - run.y) / 2);  // tail, to line it up with the body
+      ctx.lineTo(tip.x, tip.y);
+      for (const side of [-0.45, 0.45]) {
+        ctx.moveTo(tip.x, tip.y);
+        ctx.lineTo(tip.x - 12 * px * Math.cos(angle + side), tip.y - 12 * px * Math.sin(angle + side));
+      }
+    }
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(run.x, run.y, (width + 2) * px, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+function redrawFrame() {
+  if (shown) renderFrameOnCanvas(shown.img, shown.frameIdx, shown.view);
+}
+
+function setEditorPosition(x, y) {
+  $('#ann-x').value = x.toFixed(1);
+  $('#ann-y').value = y.toFixed(1);
+  redrawFrame();
+}
+
+function setEditorDirection(dx, dy) {
+  const len = Math.hypot(dx, dy);
+  if (len < 4 * screenPx()) return;  // too short to tell a direction
+  $('#ann-dx').value = (dx / len).toFixed(3);
+  $('#ann-dy').value = (dy / len).toFixed(3);
+  redrawFrame();
+}
+
+$('#ann-editor-container').addEventListener('input', redrawFrame);
+
+canvas.addEventListener('pointerdown', (e) => {
+  const run = e.button === 0 && shown && arrowRun();
+  if (!run) return;
+  const from = mouseToVideo(e);
+  const hit = p => p && Math.hypot(from.x - p.x, from.y - p.y) <= 12 * screenPx();
+  arrowDrag = { from, clientX: e.clientX, clientY: e.clientY, part: hit(arrowTip(run)) ? 'tip' : hit(run) ? 'dot' : 'free' };
+  canvas.setPointerCapture(e.pointerId);
+});
+
+canvas.addEventListener('pointermove', (e) => {
+  const d = arrowDrag;
+  if (!d) return;
+  if (!d.run) {
+    if (Math.hypot(e.clientX - d.clientX, e.clientY - d.clientY) < 4) return;  // still a click
+    if (!annEditMode) {
+      if (selectedPrediction()) adjustPrediction(state.reviewIdx);
+      else startEditAnnotation(state.focusedRunIdx);
+    }
+    if (isNaN(arrowRun().x) || isNaN(arrowRun().y)) setEditorPosition(d.from.x, d.from.y);  // new run: it starts here
+    d.run = arrowRun();
+  }
+  const { x, y } = mouseToVideo(e);
+  if (d.part === 'dot') setEditorPosition(d.run.x + x - d.from.x, d.run.y + y - d.from.y);
+  else {
+    const start = d.part === 'tip' ? d.run : d.from;
+    setEditorDirection(x - start.x, y - start.y);
   }
 });
 
+canvas.addEventListener('pointerup', (e) => {
+  const d = arrowDrag;
+  arrowDrag = null;
+  if (!d || d.run || !annEditMode) return;
+  // A click: position, with Shift the point the bee waggles towards
+  if (e.shiftKey) setEditorDirection(d.from.x - arrowRun().x, d.from.y - arrowRun().y);
+  else setEditorPosition(d.from.x, d.from.y);
+});
+canvas.addEventListener('pointercancel', () => { arrowDrag = null; });
+
 // Add button
-$('#btn-ann-add').addEventListener('click', startAddAnnotation);
+$('#btn-ann-add').addEventListener('click', () => startAddAnnotation());
+
+// ==========================================================================
+//  Predictions pane: look at predicted runs, accept missing ones into the ground truth
+// ==========================================================================
+const selectedPrediction = () => state.clusterData?.consolidated[state.reviewIdx];
+const reviewOpen = () => $('#right-panel').classList.contains('open') && $('#pane-review').classList.contains('active');
+let reviewBusy = false;
+
+function setClusterData(data) {
+  state.clusterData = data;
+  state.noResults = false;
+  state.reviewIdx = -1;
+  renderReviewList();
+}
+
+// Annotated run that a prediction belongs to: overlap in time and at most 1.5 bee lengths apart. On the validation
+// videos nearly all predictions are either closer than that to a run or several bee lengths away from it.
+function matchingRun(c) {
+  const [start, end] = c.temporal_offsets;
+  return state.annotations.find(a => start <= a.waggle_end && end >= a.waggle_start
+    && Math.hypot(c.position[0] - a.x, c.position[1] - a.y) <= 1.5 * state.beeLength);
+}
+
+// Predicted runs above the confidence slider, most confident first
+function reviewItems(onlyMissing = $('#rev-missing').checked) {
+  return (state.clusterData?.consolidated || [])
+    .map((c, i) => ({ c, i, gt: matchingRun(c) }))
+    .filter(r => r.c.confidence >= state.predConfThreshold && !(onlyMissing && r.gt))
+    .sort((a, b) => b.c.confidence - a.c.confidence);
+}
+
+async function openReview() {
+  state.predictionMode = $('#pred-mode-select').value = 'clustered';
+  renderReviewList();
+  if (!state.showPredictions) await togglePredictions();
+  if (state.predictions && !state.clusterData) await fetchClusterData();
+  renderReviewList();
+}
+
+function renderReviewList() {
+  if (!reviewOpen()) return;
+  const all = reviewItems(false);
+  $('#rev-count').textContent = `${all.filter(r => !r.gt).length} of ${all.length} not in the ground truth`;
+
+  const note = $('#rev-note');
+  if (!usesFullFrame()) {
+    note.innerHTML = 'The model only saw crops at annotated runs. <button>Show the whole video</button> to find dances elsewhere.';
+    note.querySelector('button').onclick = () => {
+      $('#pred-source-select').value = 'fullframe';
+      $('#pred-source-select').dispatchEvent(new Event('change'));
+    };
+  } else {
+    note.textContent = state.noResults ? 'No predictions for this video copy yet. Click "Run Inference" below the video.'
+      : state.currentVideo && !state.clusterData ? 'Loading predictions…' : '';
+  }
+
+  const list = $('#rev-list');
+  list.innerHTML = reviewItems().map(({ c, i, gt }) => {
+    const [start, end] = c.temporal_offsets.map(Math.round);
+    return `
+      <div class="ann-item ${i === state.reviewIdx ? 'selected' : ''}" data-i="${i}">
+        <span class="ann-dot" style="background: ${CLUSTER_COLORS[i % CLUSTER_COLORS.length]}"></span>
+        <span class="ann-id">${(c.confidence * 100).toFixed(0)}%</span>
+        <span class="ann-frames">C${i} · ${start}–${end} · ${((end - start) / state.videoFps).toFixed(1)} s</span>
+        ${gt ? `<span class="rev-gt">is R${gt.run_id}</span>` : ''}
+        <span class="ann-actions">
+          ${gt ? '' : '<button class="ann-action-btn accept" title="Accept into the ground truth (Enter)">✓</button>'}
+          <button class="ann-action-btn edit" title="${gt ? `Edit R${gt.run_id}` : 'Adjust, then add'} (E)">✏️</button>
+        </span>
+      </div>`;
+  }).join('');
+  list.querySelector('.selected')?.scrollIntoView({ block: 'nearest' });
+}
+
+$('#rev-list').addEventListener('click', (e) => {
+  const item = e.target.closest('.ann-item');
+  if (!item) return;
+  const i = parseInt(item.dataset.i);
+  if (e.target.closest('.accept')) acceptPrediction(i);
+  else if (e.target.closest('.edit')) adjustPrediction(i);
+  else selectPrediction(i);
+});
+$('#rev-missing').addEventListener('change', (e) => {
+  e.target.blur();  // so that the shortcuts work again
+  renderReviewList();
+});
+
+// Zoom level that shows at least 6 bee lengths
+const beeZoom = () => ZOOM_LEVELS.filter(z => state.videoWidth / z >= 6 * state.beeLength).pop() || 1;
+
+function selectPrediction(i, frame = null) {
+  const c = state.clusterData?.consolidated[i];
+  if (!c) return;
+  stopPlayback();
+  closeRunEditor();
+  if (state.reviewIdx < 0 && state.zoomLevel === 1) setZoom(beeZoom());
+  state.reviewIdx = i;
+  state.zoomTarget = null;
+  state.focusedRunIdx = annSelectedIdx = -1;
+  loadAndRenderFrame(frame ?? Math.round(c.temporal_offsets[0]));
+  prefetchAround(state.currentFrame);
+  renderReviewList();
+}
+
+function clearReviewSelection() {
+  state.reviewIdx = -1;
+  state.zoomTarget = null;
+  renderReviewList();
+}
+
+function stepReview(delta) {
+  const items = reviewItems();
+  const pos = items.findIndex(r => r.i === state.reviewIdx);
+  const next = items[pos < 0 ? 0 : Math.max(0, Math.min(pos + delta, items.length - 1))];
+  if (next) selectPrediction(next.i);
+}
+
+// Annotation fields of a prediction. source keeps accepted predictions apart from independent labels.
+function predictionFields(c) {
+  const [dx, dy] = c.direction;
+  const len = Math.hypot(dx, dy) || 1;
+  const frame = f => Math.max(0, Math.min(Math.round(f), state.totalFrames - 1));
+  const ckpt = state.checkpointInfo || {};
+  return {
+    x: c.position[0], y: c.position[1], dir_x: dx / len, dir_y: dy / len,
+    waggle_start: frame(c.temporal_offsets[0]), waggle_end: frame(c.temporal_offsets[1]),
+    source: `prediction ${(ckpt.path || '').split('/').slice(-2).join('/')} epoch ${ckpt.epoch}, `
+      + `${usesFullFrame() ? 'whole video' : 'crops'}, confidence ${c.confidence.toFixed(2)}`,
+  };
+}
+
+function showReviewStatus(msg, type) {
+  $('#rev-status').className = `ann-status ${type}`;
+  $('#rev-status').textContent = msg;
+}
+
+// Prediction i (at position pos of the list) was added: on to the next missing one
+function reviewNext(i, pos, runId) {
+  showReviewStatus(`C${i} added as R${runId}. To undo, delete it under Annotations.`, 'success');
+  const missing = r => !r.gt && r.i !== i;
+  const items = reviewItems();
+  const next = items.slice(Math.max(pos, 0)).find(missing) || items.find(missing);
+  if (next) selectPrediction(next.i);
+}
+
+async function acceptPrediction(i) {
+  const c = state.clusterData?.consolidated[i];
+  if (!c || reviewBusy) return;
+  const known = matchingRun(c);
+  if (known) return showReviewStatus(`C${i} is already in the ground truth as R${known.run_id}`, 'error');
+  const video = state.currentVideo;
+  const pos = reviewItems().findIndex(r => r.i === i);
+  reviewBusy = true;
+  try {
+    const resp = await fetch(`/api/video/${video}/annotations`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(predictionFields(c)),
+    });
+    if (!resp.ok) throw new Error(`Not saved: server answered ${resp.status}`);
+    const run = await resp.json();
+    if (video !== state.currentVideo) return;
+    await reloadAnnotations();
+    reviewNext(i, pos, run.run_id);
+  } catch (err) {
+    showReviewStatus(err.message, 'error');
+  } finally {
+    reviewBusy = false;
+  }
+}
+
+function adjustPrediction(i) {
+  const c = state.clusterData?.consolidated[i];
+  if (!c) return;
+  if (i !== state.reviewIdx) selectPrediction(i);
+  const f = predictionFields(c);
+  const known = matchingRun(c);
+  if (known) return startEditAnnotation(state.annotations.indexOf(known));  // correct the label, don't add a second one
+  startAddAnnotation();
+  annEditSource = f.source;
+  for (const [id, value] of [['x', f.x.toFixed(1)], ['y', f.y.toFixed(1)], ['dx', f.dir_x.toFixed(3)],
+                             ['dy', f.dir_y.toFixed(3)], ['start', f.waggle_start], ['end', f.waggle_end]]) {
+    $(`#ann-${id}`).value = value;
+  }
+  $('#ann-tip').innerHTML = ARROW_TIP;
+  redrawFrame();
+}
+
+// Double-click: zoom in on a spot, or select the predicted run shown there
+canvas.addEventListener('dblclick', (e) => {
+  if (annEditMode || !state.currentVideo) return;
+  const spot = mouseToVideo(e);
+  const pad = Math.round(state.videoFps);
+  const shown = state.showPredictions && state.predictionMode === 'clustered' ? reviewItems(false) : [];
+  const near = shown
+    .filter(({ c }) => state.currentFrame >= c.temporal_offsets[0] - pad && state.currentFrame <= c.temporal_offsets[1] + pad)
+    .map(({ c, i }) => ({ i, d: Math.hypot(c.position[0] - spot.x, c.position[1] - spot.y) }))
+    .filter(({ d }) => d <= state.beeLength)
+    .sort((a, b) => a.d - b.d)[0];
+  if (state.zoomLevel === 1) setZoom(Math.max(2, beeZoom()));
+  if (near) return selectPrediction(near.i, state.currentFrame);
+  clearReviewSelection();
+  state.zoomTarget = spot;
+  loadAndRenderFrame(state.currentFrame);
+});
 
 // ==========================================================================
 //  Random recording
@@ -1469,9 +1854,16 @@ async function togglePredictions() {
 
 // Show the whole-video results of the current video if the server has them
 async function loadFullFrameResults() {
-  const resp = await fetch(`/api/infer/${state.currentVideo}/results`);
-  if (!resp.ok) return;  // not computed yet: "Run Inference" does it
+  const video = state.currentVideo;
+  const resp = await fetch(`/api/infer/${video}/results`);
+  if (video !== state.currentVideo || !usesFullFrame()) return;
+  if (!resp.ok) {  // not computed yet: "Run Inference" does it
+    state.noResults = true;
+    renderReviewList();
+    return;
+  }
   const data = await resp.json();
+  if (video !== state.currentVideo || !usesFullFrame()) return;
   state.predictions = { raw: data.raw, averaged: data.averaged };
   state.checkpointInfo = data.checkpoint;
   state.showPredictions = true;
@@ -1577,9 +1969,10 @@ $('#btn-device').addEventListener('click', toggleDevice);
 $('#btn-predictions').addEventListener('click', togglePredictions);
 
 $('#pred-source-select').addEventListener('change', async (e) => {
+  e.target.blur();
   state.predSource = e.target.value;
   state.predictions = null;
-  state.clusterData = null;
+  setClusterData(null);
   syncClusterParams();
   updateInferControls();
   await fetchPredictions();
@@ -1588,6 +1981,7 @@ $('#pred-source-select').addEventListener('change', async (e) => {
 });
 
 $('#pred-mode-select').addEventListener('change', (e) => {
+  e.target.blur();
   state.predictionMode = e.target.value;
   // Auto-fetch cluster data when switching to clustered mode
   if (state.predictionMode === 'clustered' && !state.clusterData && state.predictions) {
@@ -1602,13 +1996,19 @@ $('#pred-conf-slider').addEventListener('input', (e) => {
   $('#pred-conf-label').textContent = `≥ ${Math.round(state.predConfThreshold * 100)}%`;
   if (state.currentVideo) loadAndRenderFrame(state.currentFrame);
   renderTimeline();
+  renderReviewList();
 });
+$('#pred-conf-slider').addEventListener('change', (e) => e.target.blur());
+
+function setZoom(level) {
+  state.zoomLevel = level;
+  $('#btn-zoom').textContent = `🔍 ${level}×`;
+  $('#btn-zoom').classList.toggle('active', level > 1);
+}
 
 function cycleZoom() {
-  const idx = ZOOM_LEVELS.indexOf(state.zoomLevel);
-  state.zoomLevel = ZOOM_LEVELS[(idx + 1) % ZOOM_LEVELS.length];
-  $('#btn-zoom').textContent = `🔍 ${state.zoomLevel}×`;
-  $('#btn-zoom').classList.toggle('active', state.zoomLevel > 1);
+  setZoom(ZOOM_LEVELS[(ZOOM_LEVELS.indexOf(state.zoomLevel) + 1) % ZOOM_LEVELS.length]);
+  if (state.zoomLevel === 1) state.zoomTarget = null;
   if (state.currentVideo) loadAndRenderFrame(state.currentFrame);
 }
 
@@ -1620,7 +2020,17 @@ $('#speed-slider').addEventListener('input', (e) => {
 });
 
 // Keyboard shortcuts
+// A checkbox or slider used with the mouse gives the keyboard back to the shortcuts
+document.addEventListener('pointerup', () => setTimeout(() => {
+  if (document.activeElement.matches('input[type=checkbox], input[type=range]')) document.activeElement.blur();
+}));
+
 document.addEventListener('keydown', (e) => {
+  if (e.code === 'Enter' && annEditMode && !e.target.matches('.ann-editor button, #search-box')) {
+    e.preventDefault();
+    if (!e.repeat) saveAnnotation();
+    return;
+  }
   // Don't capture when typing in search
   if (e.target.tagName === 'INPUT') return;
 
@@ -1665,7 +2075,26 @@ document.addEventListener('keydown', (e) => {
       if (annSelectedIdx >= 0 && !annEditMode) deleteAnnotation(annSelectedIdx);
       break;
     case 'Escape':
-      if (annEditMode) cancelAnnotation();
+      if (annEditMode) {
+        cancelAnnotation();
+      } else {
+        clearReviewSelection();
+        if (state.currentVideo) loadAndRenderFrame(state.currentFrame);
+      }
+      break;
+    case 'ArrowDown':
+    case 'ArrowUp':
+      if (!reviewOpen()) break;
+      e.preventDefault();
+      stepReview(e.code === 'ArrowDown' ? 1 : -1);
+      break;
+    case 'Enter':
+      if (!reviewOpen() || state.reviewIdx < 0) break;
+      e.preventDefault();
+      if (!e.repeat) acceptPrediction(state.reviewIdx);
+      break;
+    case 'KeyE':
+      if (reviewOpen() && state.reviewIdx >= 0) adjustPrediction(state.reviewIdx);
       break;
     default:
       // Number keys 1-9 → jump to waggle run
@@ -1676,14 +2105,12 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
-// Resize handler
-window.addEventListener('resize', () => {
+// Fit the canvas whenever its container changes size (window, side panel, wrapping header)
+new ResizeObserver(() => {
   resizeCanvas();
-  if (state.currentVideo && state.frameCache.has(state.currentFrame)) {
-    renderFrameOnCanvas(state.frameCache.get(state.currentFrame), state.currentFrame);
-  }
+  loadAndRenderFrame(state.currentFrame);
   renderTimeline();
-});
+}).observe($('#canvas-container'));
 
 // ==========================================================================
 //  Model View
@@ -1726,10 +2153,8 @@ async function fetchModelView() {
     if (data.augmented_image) {
       renderModelViewAug(data);
     }
-    // Re-render main canvas to show crop box
-    if (state.frameCache.has(state.currentFrame)) {
-      renderFrameOnCanvas(state.frameCache.get(state.currentFrame), state.currentFrame);
-    }
+    // Re-render main canvas to show crop box. Not loadAndRenderFrame: that fetches the model view again
+    redrawFrame();
   } catch (err) {
     console.error('Model view failed:', err);
   }
@@ -2645,7 +3070,7 @@ async function runInference() {
     console.log(`Inference complete: ${data.raw.length} raw → ${data.averaged.length} averaged (${data.n_windows} windows)`);
 
     // Refresh display
-    state.clusterData = null;
+    setClusterData(null);
     if (state.predictionMode === 'clustered') await fetchClusterData();
     loadAndRenderFrame(state.currentFrame);
     renderTimeline();
@@ -2685,18 +3110,21 @@ const CLUSTER_COLORS = [
 async function fetchClusterData(params) {
   if (!state.currentVideo) return;
   const p = params || state.clusterParams;
+  const video = state.currentVideo, fullFrame = usesFullFrame();
   try {
-    const resp = await fetch(`/api/cluster/${state.currentVideo}`, {
+    const resp = await fetch(`/api/cluster/${video}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ...p, source: usesFullFrame() ? 'fullframe' : 'crops' }),
+      body: JSON.stringify({ ...p, source: fullFrame ? 'fullframe' : 'crops' }),
     });
     if (!resp.ok) {
       const err = await resp.json();
       console.error('Cluster API error:', err.error);
       return;
     }
-    state.clusterData = await resp.json();
+    const data = await resp.json();
+    if (video !== state.currentVideo || fullFrame !== usesFullFrame()) return;
+    setClusterData(data);
     console.log(`Cluster data: ${state.clusterData.raw.length} raw → ${state.clusterData.n_clusters} clusters (${state.clusterData.n_noise} noise)`);
 
     // Update stats and legend in the inspector panel
@@ -2777,10 +3205,19 @@ function drawClusteredPredictions(ctx, frameIdx, zoomLevel) {
     const [tStart, tEnd] = c.temporal_offsets;
     const isActive = frameIdx >= tStart && frameIdx <= tEnd;
     const isGhost = !isActive && frameIdx >= (tStart - pad) && frameIdx <= (tEnd + pad);
-    if (!isActive && !isGhost) continue;
+    const isSelected = ci === state.reviewIdx;
+    if (!isActive && !isGhost && !isSelected) continue;
 
     const [cx, cy] = c.position;
     const [dx, dy] = c.direction;
+    if (isSelected) {  // ring around the bee
+      ctx.globalAlpha = 0.9;
+      ctx.beginPath();
+      ctx.arc(cx, cy, state.beeLength, 0, Math.PI * 2);
+      ctx.strokeStyle = '#fff';
+      ctx.lineWidth = Math.max(1.5 * s, 0.5 * resScale);
+      ctx.stroke();
+    }
     const color = CLUSTER_COLORS[ci % CLUSTER_COLORS.length];
     const alpha = isActive ? 1.0 : 0.3;
     const diamondR = Math.max(7 * s, 2.5 * resScale);

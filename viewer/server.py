@@ -177,9 +177,10 @@ class FrameServer:
                 self._cap_locks[video_name] = threading.Lock()
             return self._caps[video_name], self._cap_locks[video_name]
 
-    def get_frame_jpeg(self, video_name: str, frame_idx: int) -> bytes | None:
-        """Return JPEG-encoded frame bytes, or None if frame doesn't exist."""
-        key = (video_name, frame_idx)
+    def get_frame_jpeg(self, video_name: str, frame_idx: int, view=None) -> bytes | None:
+        """Return JPEG-encoded frame bytes, or None if frame doesn't exist.
+        view: (left, top, zoom) of the visible part, left and top as fractions of the frame."""
+        key = (video_name, frame_idx, view)
 
         with self._cache_lock:
             if key in self._frame_cache:
@@ -200,10 +201,14 @@ class FrameServer:
                 ret, frame = cap.read()
                 if not ret:
                     return None
-                _, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITY])
+                if view:
+                    h, w = frame.shape[:2]
+                    x, y = round(view[0] * w), round(view[1] * h)
+                    frame = frame[y:y + round(h / view[2]), x:x + round(w / view[2])]
+                _, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 90 if view else JPEG_QUALITY])
                 jpeg_bytes = buf.tobytes()
                 with self._cache_lock:
-                    self._frame_cache[(video_name, idx)] = jpeg_bytes
+                    self._frame_cache[(video_name, idx, view)] = jpeg_bytes
                     while len(self._frame_cache) > self.max_cache:
                         self._frame_cache.popitem(last=False)
         return jpeg_bytes
@@ -1693,9 +1698,12 @@ def api_recordings():
 
 @app.route("/api/video/<path:video_name>/info")
 def api_video_info(video_name):
-    """Get video file metadata (resolution, fps, frame count)."""
+    """Get video file metadata (resolution, fps, frame count) and the length of a bee in pixels."""
+    from src.utils.dance_eval import BEE_LENGTH_FRACTION_LOSS, bee_table_key, lab_source
     try:
         info = frame_server.get_video_info(video_name)
+        key = bee_table_key(video_name, lab_source(video_name))
+        info['bee_length_px'] = BEE_LENGTH_FRACTION_LOSS.get(key, 0.045) * info['width']  # 0.045: average of the labs
         return jsonify(info)
     except FileNotFoundError:
         return jsonify({"error": f"Video not found: {video_name}"}), 404
@@ -1729,7 +1737,7 @@ def api_video_annotations(video_name):
 @app.route("/api/video/<path:video_name>/annotations", methods=["POST"])
 def api_video_annotations_add(video_name):
     """Add a new GT annotation for a video.
-    Body: { x, y, dir_x, dir_y, waggle_start, waggle_end }
+    Body: { x, y, dir_x, dir_y, waggle_start, waggle_end, source? }
     """
     data = request.get_json(force=True, silent=True) or {}
     required = ['x', 'y', 'dir_x', 'dir_y', 'waggle_start', 'waggle_end']
@@ -1786,11 +1794,29 @@ def api_video_annotations_delete(video_name, run_id):
     return jsonify({"success": True, "run_id": run_id})
 
 
+def sharpest_copy(video_name):
+    """Widest copy of the same recording with the same frame rate, so frame numbers stay the same."""
+    base, _, _, fps_tag = get_base_and_variant(video_name)
+    copies = [v for v in recording_index.get(base, {}).get("variants", []) if v["exists"] and v["fps_tag"] == fps_tag]
+    return max(copies, key=lambda v: v["width"] or 0, default={"video_name": video_name})["video_name"]
+
+
 @app.route("/api/frame/<path:video_name>/<int:frame_idx>")
 def api_frame(video_name, frame_idx):
-    """Serve a single decoded video frame as JPEG."""
+    """Serve a single decoded video frame as JPEG.
+    ?view=left,top,zoom: only this part, cut from the sharpest copy (left, top: fractions of the frame).
+    """
+    view = request.args.get("view")
+    if view:
+        try:
+            left, top, zoom = view = tuple(float(v) for v in view.split(","))
+        except ValueError:
+            return Response("view must be left,top,zoom", status=400)
+        if not (0 <= left < 1 and 0 <= top < 1 and 1 <= zoom <= 16):
+            return Response("view is outside the frame", status=400)
+        video_name = sharpest_copy(video_name)
     try:
-        jpeg = frame_server.get_frame_jpeg(video_name, frame_idx)
+        jpeg = frame_server.get_frame_jpeg(video_name, frame_idx, view or None)
     except FileNotFoundError:
         return Response("Video not found", status=404)
 

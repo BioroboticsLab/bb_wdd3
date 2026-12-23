@@ -1019,7 +1019,7 @@ kbd {
   display: flex; gap: 4px;
   opacity: 0; transition: opacity 0.15s;
 }
-.ann-item:hover .ann-actions { opacity: 1; }
+.ann-item:hover .ann-actions, .ann-item.selected .ann-actions { opacity: 1; }
 .ann-action-btn {
   width: 22px; height: 22px;
   border-radius: 4px; border: 1px solid var(--border);
@@ -1031,7 +1031,14 @@ kbd {
   padding: 0;
 }
 .ann-action-btn:hover { border-color: var(--accent); color: var(--text-primary); }
+.ann-action-btn.accept:hover { border-color: var(--green); color: var(--green); }
 .ann-action-btn.delete:hover { border-color: var(--red); color: var(--red); }
+
+/* ── Predictions Tab ── */
+.rev-filter { font-size: 11px; color: var(--text-secondary); display: flex; align-items: center; gap: 4px; cursor: pointer; }
+.rev-gt { font-size: 10px; color: var(--green); }
+.rev-note { font-size: 11px; color: var(--text-muted); line-height: 1.5; margin-bottom: 8px; }
+.rev-note button { font: inherit; color: var(--accent); background: none; border: none; padding: 0; cursor: pointer; text-decoration: underline; }
 
 /* Editor form */
 .ann-editor {

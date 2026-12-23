@@ -71,9 +71,11 @@ split, and the number is its ground-truth run count. Recordings that exist at se
 frame rate tiers show one tab per tier — the same footage re-encoded, useful for checking that
 predictions are resolution-invariant.
 
-The right panel has three tabs:
+The right panel has four tabs:
 
 - **Annotations** — the ground-truth runs, with frame ranges. Click one to jump to it.
+- **Predictions** — the predicted runs, to accept missing ones into the ground truth
+  (see [Reviewing predictions](#reviewing-predictions)).
 - **Inspector** — the data pipeline, stage by stage (see below).
 - **Model** — what the network sees for a given bee.
 
@@ -107,9 +109,35 @@ clustering is absorbing.
 The confidence slider filters live without re-running inference. The device chip toggles inference
 between GPU and CPU.
 
+## Reviewing predictions
+
+The **Predictions** tab lists the predicted runs above the confidence slider, most confident first.
+**Only missing ones** hides those already in the ground truth: runs that overlap an annotated run in
+time and are at most 1.5 bee lengths away from it. Choose **Whole video** as the source, otherwise the
+list only covers the surroundings of annotated runs.
+
+Selecting a run zooms in on it and marks the bee with a ring. `Space` plays the run in a loop, `P` hides
+the markers, `Z` changes the zoom. Then:
+
+- `Enter` or ✓ adds the run to the ground truth and goes on to the next one.
+- If the angle is wrong, drag on the video in the waggle direction: the arrow on the bee follows. `Enter`
+  adds the corrected run and goes on, `Escape` drops the correction. This works during playback too.
+- `E` or ✏️ opens the run in the editor, to correct position, direction or frames. For a run that is
+  already in the ground truth, this edits the existing annotation.
+
+Accepted runs are saved like other edits (see below), with a `source` field that names the checkpoint and
+the confidence. Labels picked from a model's own predictions favour that model in an evaluation; the field
+allows to leave them out.
+
+Double-clicking the video zooms in on any spot, or selects the predicted run shown there. `Escape` goes
+back to following the annotated runs. Zoomed frames are cut from the widest copy of the recording, so the
+picture is as sharp as the footage allows whichever copy is open.
+
 ## Editing ground truth
 
-`N` starts a new run, `Delete` removes the selected one, `Escape` cancels. Edits are **not** written
+`N` starts a new run, `Delete` removes the selected one, `Enter` saves, `Escape` cancels. The run being
+edited, or selected in the list, has an arrow on the video. Dragging anywhere turns it, dragging its dot
+moves it. For a new run, drag from the bee in the waggle direction. Edits are **not** written
 back to the annotation CSV — they go to a sidecar `data/annotations/gt_overrides.json` recording
 additions, modifications and deletions separately, so the original stays intact and any edit can be
 reverted. See [`gt_overrides.py`](gt_overrides.py).
@@ -177,7 +205,12 @@ nothing to score against, but it is the way to see how the model behaves on new 
 | `I` | Toggle pipeline inspector |
 | `N` | New ground-truth annotation |
 | `Delete` | Delete selected annotation |
-| `Escape` | Cancel annotation editing |
+| `↓` / `↑` | Next / previous prediction (Predictions tab) |
+| `Enter` | Accept the selected prediction into the ground truth (Predictions tab), or save the edited run |
+| `E` | Adjust the selected prediction, then add it (Predictions tab) |
+| Drag on the video | Correct the direction of the selected run |
+| Double-click | Zoom in on a spot of the video |
+| `Escape` | Cancel annotation editing, or deselect the prediction |
 | `R` | Random recording |
 
 Shortcuts are ignored while typing in the search box.
