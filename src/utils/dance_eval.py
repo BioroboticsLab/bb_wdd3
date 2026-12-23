@@ -30,6 +30,24 @@ BEE_LENGTH_FRACTION = {
     "bristol": 38 / 1920,
 }
 
+# Newer table (comb search 2026-12-05), the same numbers as loss.bee_fraction in the configs.
+# Nieh has two camera scales: setups T9 to T14 show smaller bees. Opt-in: post_process.bee_table: loss
+BEE_LENGTH_FRACTION_LOSS = {
+    "berlin": 0.02561,
+    "bristol": 0.02083,
+    "sharoni": 0.02941,
+    "nieh": 0.10104,
+    "nieh_t9_t14": 0.05625,
+}
+
+
+def bee_table_key(video_name, lab):
+    """Key into BEE_LENGTH_FRACTION_LOSS (same split as bee_size_group in src/data/dancers.py)."""
+    setup = re.match(r'T(\d+)-', video_name)
+    if lab == 'nieh' and setup and int(setup.group(1)) >= 9:
+        return 'nieh_t9_t14'
+    return lab
+
 
 _UNRECOGNIZED_LAB_SOURCE_NAMES_WARNED = set()
 
@@ -378,6 +396,47 @@ def average_overlapping_predictions(per_window_preds, crop_origins, video_names,
 
 # ─── Cross-window prediction clustering ──────────────────────────────────────
 
+def merge_fragment_runs(runs, fps, radius_norm, gap_sec, direction_deg):
+    """Merge final runs of one video that are fragments of one run: close in space (radius_norm, normalized),
+    time gap <= gap_sec (0 = they overlap in time) and direction within direction_deg. Union of the times, highest confidence,
+    confidence-weighted mean position, direction of the most confident member."""
+    n = len(runs)
+    parent = list(range(n))
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+    for a in range(n):
+        for b in range(a + 1, n):
+            p, q = runs[a], runs[b]
+            gap = max(0.0, max(p['temporal_offsets'][0], q['temporal_offsets'][0]) - min(p['temporal_offsets'][1], q['temporal_offsets'][1])) / fps
+            if gap > gap_sec or np.hypot(p['position'][0] - q['position'][0], p['position'][1] - q['position'][1]) > radius_norm:
+                continue
+            cosang = np.dot(p['direction'], q['direction']) / ((np.linalg.norm(p['direction']) + 1e-8) * (np.linalg.norm(q['direction']) + 1e-8))
+            if np.degrees(np.arccos(np.clip(cosang, -1, 1))) <= direction_deg:
+                parent[find(a)] = find(b)
+    groups = {}
+    for i in range(n):
+        groups.setdefault(find(i), []).append(runs[i])
+    out = []
+    for g in groups.values():
+        if len(g) == 1:
+            out.append(g[0])
+            continue
+        top = max(g, key=lambda r: r['confidence'])
+        w = np.array([r['confidence'] for r in g]) + 1e-8
+        out.append({
+            'position': [float(np.average([r['position'][0] for r in g], weights=w)), float(np.average([r['position'][1] for r in g], weights=w))],
+            'direction': list(top['direction']),
+            'temporal_offsets': [min(r['temporal_offsets'][0] for r in g), max(r['temporal_offsets'][1] for r in g)],
+            'confidence': top['confidence'],
+            'n_detections': sum(r.get('n_detections', 1) for r in g),
+        })
+    return out
+
+
 def cross_window_cluster_predictions(
     per_window_preds,
     crop_origins,
@@ -392,6 +451,8 @@ def cross_window_cluster_predictions(
     direction_threshold_deg=30.0,
     bee_size_multiplier=None,
     temporal_boundary='union',
+    bee_table=None,
+    merge_fragments=None,
 ):
     """
     Map per-window crop-space predictions to frame-space, pool per video,
@@ -427,6 +488,10 @@ def cross_window_cluster_predictions(
             unmeasured/new source degrades to today's behavior rather than
             using a wrong or guessed value. None (default) preserves the
             exact existing behavior for every video, unconditionally.
+        bee_table: None (default) uses BEE_LENGTH_FRACTION, 'loss' uses BEE_LENGTH_FRACTION_LOSS
+            (own value for Nieh T9-T14). Only matters when bee_size_multiplier is set.
+        merge_fragments: None (default, off) or a dict radius_bees / gap_sec / direction_deg: after the clustering, final runs of one video that are
+            fragments of one run (same spot, time gap <= gap_sec, similar direction) are merged. Needs bee_size_multiplier (the bee length gives the radius).
         temporal_boundary: 'union' (default, tim's original) takes min(start)/
             max(end) across cluster members -- tested and found to bias
             predicted runs wider than the true dance (matched-pair mean IoU
@@ -506,10 +571,15 @@ def cross_window_cluster_predictions(
         # before. Opt-in: N bee-lengths for this video's lab, falling back to
         # the default for a lab we haven't measured.
         ref_size = 1000.0
+        bee_len_norm = None
         if bee_size_multiplier is not None:
             lab = lab_source(vname)
-            if lab in BEE_LENGTH_FRACTION:
-                norm_spatial_eps = bee_size_multiplier * BEE_LENGTH_FRACTION[lab]
+            table = BEE_LENGTH_FRACTION
+            if bee_table == 'loss':
+                table, lab = BEE_LENGTH_FRACTION_LOSS, bee_table_key(vname, lab)
+            if lab in table:
+                norm_spatial_eps = bee_size_multiplier * table[lab]
+                bee_len_norm = table[lab]
             else:
                 print(f"  [warn] {vname}: unrecognized lab, no bee-size "
                       f"calibration available -- using default spatial_threshold")
@@ -600,6 +670,10 @@ def cross_window_cluster_predictions(
                 'n_detections': 1,
             })
         
+        if merge_fragments and bee_len_norm is not None:
+            consolidated = merge_fragment_runs(consolidated, _video_fps[vname], merge_fragments.get('radius_bees', 1.0) * bee_len_norm,
+                                               merge_fragments.get('gap_sec', 0.0), merge_fragments.get('direction_deg', 30.0))
+
         # Sort by confidence descending
         consolidated.sort(key=lambda x: x['confidence'], reverse=True)
         result[vname] = consolidated

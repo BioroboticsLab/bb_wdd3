@@ -170,16 +170,21 @@ def in_thread(generator, size=4):
         yield item
 
 
-def evaluate(label, preds, origins, names, res, starts, ends, video_fps, gt, video_res, config, videos):
-    pp, dl = config["post_process"], config["eval"]["dance_level"]
-    averaged = average_overlapping_predictions(preds, origins, names, window_ranges=list(zip(starts, ends)),
-                                               video_fps=video_fps)
+def evaluate(label, preds, origins, names, res, starts, ends, video_fps, gt, video_res, config, videos, block="post_process"):
+    pp, dl = config.get(block) or config["post_process"], config["eval"]["dance_level"]   # block: post_process (crops) or post_process_fullframe
+    if pp.get("average_overlapping", True):
+        averaged = average_overlapping_predictions(preds, origins, names, window_ranges=list(zip(starts, ends)),
+                                                   video_fps=video_fps,
+                                                   max_temporal_gap_sec=pp.get("max_temporal_gap_sec", 1.0))
+    else:                                                      # no averaging: window detections go straight to the clustering
+        averaged = preds
     runs = cross_window_cluster_predictions(
         averaged, origins, names, res, video_fps=video_fps, spatial_threshold=pp["spatial_threshold"],
         temporal_threshold_sec=pp.get("temporal_threshold_ms", 300) / 1000.0,
         confidence_threshold=pp["confidence_threshold"], min_samples=pp.get("min_samples", 1),
         mode=pp.get("mode", "mean"), direction_threshold_deg=pp.get("direction_threshold_deg", 30.0),
-        bee_size_multiplier=pp.get("bee_size_multiplier"), temporal_boundary=pp.get("temporal_boundary", "mean"))
+        bee_size_multiplier=pp.get("bee_size_multiplier"), bee_table=pp.get("bee_table"), temporal_boundary=pp.get("temporal_boundary", "mean"),
+        merge_fragments=pp.get("merge_fragments"))
     for group, vids in [("all videos", videos)] + [(v, [v]) for v in videos]:
         m = compute_dance_level_metrics({v: runs.get(v, []) for v in vids}, {v: gt[v] for v in vids}, video_res,
                                         pos_thresholds=dl["pos_thresholds"],
@@ -234,7 +239,7 @@ def main():
     parser.add_argument("--long_sides", type=int, nargs="+", default=[0, 640],
                         help="full-frame variants: length of the longer side after shrinking, 0 = original size")
     parser.add_argument("--stride", type=int, default=8, help="frames between two full-frame windows")
-    parser.add_argument("--max_dets", type=int, default=100, help="detections kept per full-frame window")
+    parser.add_argument("--max_dets", type=int, default=10, help="detections kept per full-frame window (same as the crops; 10, 20 and 100 give the same mAP)")
     parser.add_argument("--max_frames", type=int, default=None, help="only the first frames (quick check)")
     parser.add_argument("--fast_read", action="store_true",
                         help="cv2 grayscale, normalise on the GPU and read the video in a second thread (about 1.8x faster)")
@@ -392,7 +397,8 @@ def main():
         for keep in (crop_dets, args.max_dets):
             kept = [p[:keep] for p in full["preds"]]           # lists are already sorted by confidence
             runs = evaluate(f"{name}, top {keep}", kept, full["origins"], full["names"], full["res"],
-                            full["starts"], full["ends"], video_fps, gt, video_res, config, videos)
+                            full["starts"], full["ends"], video_fps, gt, video_res, config, videos,
+                            block="post_process_fullvideo" if "post_process_fullvideo" in config else "post_process_fullframe")   # the printed full-frame score is for whole videos
         out_path = os.path.join(args.out_dir, f"{os.path.splitext(videos[0])[0]}_{long_side or 'original'}")
         draw(os.path.join(data_cfg["data_dir"], videos[0]), out_path, gt[videos[0]], runs.get(videos[0], []),
              args.max_frames)

@@ -117,16 +117,60 @@ train:
 val:
   batch_size: 32
 post_process:
+  # CROP-LEVEL post-processing: merges the detections of 224 px windows (16 frames) into waggle runs.
+  # Tuned 2026-12-20 on the epoch-5 crop predictions of the framecls run, all 123 labelled validation recordings
+  # (scripts/tune_crop_noavg.py --avg false --fit_all; tuned on one half, checked on the other: 0.595 / 0.597, fit on all 0.602).
+  # Whether the overlap averaging is on makes no difference for crops (0.595 / 0.600 with it), so it is off here as for full frame.
+  # For deployment also drop final runs with confidence < 0.3 (crop: precision 0.64 -> 0.75, recall 0.83 -> 0.82, mAP 0.60 -> 0.60).
+  average_overlapping: false  # false = window detections go straight to the clustering (true = old averaging, max_temporal_gap_sec 1.0)
   temporal_boundary: union  # how window pieces are joined into a run: union = earliest start, latest end (affects the dance metric only)
-  spatial_threshold: 49.4
-  temporal_threshold_ms: 130.3
-  confidence_threshold: 0.01  # low: this loss gives much smaller confidences
+  spatial_threshold: 49.4  # only used for a lab without a bee length
+  temporal_threshold_ms: 947  # joins pieces of one run that were cut apart
+  confidence_threshold: 0.033  # before merging; mAP hardly depends on it, use the deployment cutoff above for precision
   min_samples: 2
-  direction_threshold_deg: 45
+  direction_threshold_deg: 30
   mode: mean
   temporal_threshold: 8
   strategy: cluster_consolidate
-  bee_size_multiplier: 0.5
+  bee_size_multiplier: 1.02  # merge radius in bee lengths
+  bee_table: loss  # per-lab bee lengths of the loss section (comb search 2026-12-05), Nieh T9-T14 separate
+post_process_fullframe:
+  # FULL-FRAME post-processing (whole 640 px frame, windows with an annotated run; scripts/eval_fullframe.py uses this block).
+  # Tuned 2026-12-20 on the epoch-5 full-frame predictions (stride 4), the same 123 recordings
+  # (scripts/tune_fullframe_noavg.py --avg false --fit_all; tuned on one half, checked on the other: mAP 0.58 / 0.55, fit on all 0.57).
+  # The overlap averaging must be off here: it glues neighbouring runs of one grid cell together (mAP 0.36 with it, 0.57 without).
+  # For deployment also drop final runs with confidence < 0.3 (full frame: precision 0.42 -> 0.51, recall 0.82 -> 0.81, mAP 0.57 -> 0.565).
+  # Keep up to 10 detections per window (--max_dets 10, the default of scripts/eval_fullframe.py); 10, 20 and 100 give the same mAP (max seen: 32 per window).
+  average_overlapping: false
+  temporal_boundary: union
+  spatial_threshold: 49.4
+  temporal_threshold_ms: 407
+  confidence_threshold: 0.0185
+  min_samples: 2
+  direction_threshold_deg: 30
+  mode: mean
+  temporal_threshold: 8
+  strategy: cluster_consolidate
+  bee_size_multiplier: 1.04
+  bee_table: loss
+post_process_fullvideo:
+  # FULL-FRAME, WHOLE VIDEO post-processing (every window of the video, also stretches without a labelled run; step 3).
+  # Tuned 2026-12-21 on the epoch-5 full-frame predictions (stride 4), all 123 labelled recordings
+  # (scripts/tune_fullframe_noavg.py --avg false --fit_all --whole_video; tuned on one half, checked on the other: mAP 0.38 / 0.37, fit on all 0.39).
+  # The crop-window settings give mAP 0.14 / recall 0.45 here: with thousands of low-confidence detections the clustering needs a tight time radius.
+  # Precision is low because the model reports runs that nobody annotated; some may be real (label review pending).
+  average_overlapping: false
+  temporal_boundary: union
+  spatial_threshold: 49.4
+  temporal_threshold_ms: 102
+  confidence_threshold: 0.064
+  min_samples: 3
+  direction_threshold_deg: 15
+  mode: mean
+  temporal_threshold: 8
+  strategy: cluster_consolidate
+  bee_size_multiplier: 1.94
+  bee_table: loss
 loss:
   type: yolo  # confidence = conf_gain * BCE over all cells / number of dance cells; lambda_obj and lambda_noobj are not used
   conf_gain: 0.5

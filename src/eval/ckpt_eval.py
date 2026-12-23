@@ -307,12 +307,16 @@ def main(args):
 
             gt_dances = deduplicate_gt_dances(test_df)
 
-            averaged_preds = average_overlapping_predictions(
-                test_preds, crop_origins, test_all_video_names,
-                window_ranges=list(zip(test_all_starts, test_all_ends)),
-                video_fps=video_fps,
-                temporal_boundary=args.avg_temporal_boundary,
-            )
+            if config['post_process'].get('average_overlapping', True):
+                averaged_preds = average_overlapping_predictions(
+                    test_preds, crop_origins, test_all_video_names,
+                    window_ranges=list(zip(test_all_starts, test_all_ends)),
+                    video_fps=video_fps,
+                    max_temporal_gap_sec=config['post_process'].get('max_temporal_gap_sec', 1.0),
+                    temporal_boundary=args.avg_temporal_boundary,
+                )
+            else:                                          # no averaging: window detections go straight to the clustering
+                averaged_preds = test_preds
 
             predicted_runs = cross_window_cluster_predictions(
                 averaged_preds, crop_origins, test_all_video_names, test_all_original_res,
@@ -324,6 +328,8 @@ def main(args):
                 mode=config['post_process'].get('mode', 'mean'),
                 direction_threshold_deg=config['post_process'].get('direction_threshold_deg', 30.0),
                 bee_size_multiplier=config['post_process'].get('bee_size_multiplier'),  # None = unchanged default behavior
+                bee_table=config['post_process'].get('bee_table'),
+                merge_fragments=config['post_process'].get('merge_fragments'),
                 temporal_boundary=args.temporal_boundary,
             )
 

@@ -163,7 +163,7 @@ def main():
                 spatial_threshold=pp["spatial_threshold"], temporal_threshold_sec=ms / 1000.0,
                 confidence_threshold=pp["confidence_threshold"], min_samples=pp.get("min_samples", 1),
                 mode=pp.get("mode", "mean"), direction_threshold_deg=pp.get("direction_threshold_deg", 30.0),
-                bee_size_multiplier=pp.get("bee_size_multiplier"), temporal_boundary=boundary)
+                bee_size_multiplier=pp.get("bee_size_multiplier"), bee_table=pp.get("bee_table"), temporal_boundary=boundary)
             m = compute_dance_level_metrics(runs, gt, video_res, pos_thresholds=dl["pos_thresholds"],
                                             iou_threshold_range=tuple(dl["iou_thresholds"]),
                                             angular_thresholds=dl["angular_thresholds"])
