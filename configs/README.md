@@ -59,11 +59,10 @@ other. Two detections are neighbours if
 
 ### `post_process_fullframe` and `post_process_fullvideo`
 
-Clustering for full-frame predictions, on the windows with a labelled run and on every window of the
-video. Without these blocks `post_process` is used. Validate on the windows with a labelled run,
-which is what the scripts do by default. `--whole_video` is only for videos that are completely
-labelled. The time between labelled runs has to be checked by eye until then: settings tuned only on
-the labelled windows can join a run with the turn after it, and this score does not show it.
+Clustering for full-frame predictions: `post_process_fullframe` for the view `fullframe` (windows with a
+labelled run), `post_process_fullvideo` for the view `labelled_span` (first to last labelled run) and for
+whole videos in the viewer. Without these blocks `post_process` is used. Settings tuned only on the windows
+with a labelled run can join a run with the turn after it, and the score of `fullframe` does not show it.
 
 ### Restoring the baseline
 
@@ -75,12 +74,15 @@ worse.
 
 ## `eval` — two levels
 
+How the score is computed is described in the [main README](../README.md#evaluation).
+
 | Key | Meaning |
 |---|---|
 | `batch_size` | Evaluation batch size |
 | `confidence_threshold` | Decode threshold, deliberately near zero so metrics see the full precision/recall curve |
 | `max_dets` | Top-N detections kept per window, ranked by confidence — the equivalent of COCO's `maxDets`. **Feeds the dance-level pipeline too**, so changing it moves dance-level numbers |
 | `metric` | Which validation metric selects `best.pth` |
+| `fullframe` | Full-frame inference, `{long_side: 640, stride: 4}` if not set: size of the longer side in pixels (never enlarged, `0` = original) and frames between two windows. The post-processing is tuned for these values |
 | `map_freq` | Compute mAP every N epochs during training. The full sweep is expensive, so this is not 1 |
 
 `window_level` scores individual 16-frame windows; `pos_thresholds` are in pixels. `dance_level`
@@ -120,6 +122,9 @@ address overconfident predictions. `quality_decay` controls how target quality f
 distance from the true position.
 
 ## `data` and `augmentations`
+
+`label_edits` is the file with the label edits of the viewer (default `data/annotations/gt_overrides.json`).
+The evaluation needs it.
 
 `window_size` (16) frames per sample at `width`×`height` (224). `train_ratio` splits per base
 recording, never per file, so the same footage at two resolutions cannot straddle the split.

@@ -129,6 +129,7 @@
         <div class="ann-header">
           <span class="ann-count" id="rev-count"></span>
           <label class="rev-filter"><input type="checkbox" id="rev-missing" checked> Only missing ones</label>
+          <label class="rev-filter"><input type="checkbox" id="rev-span" checked> Only between first and last label</label>
         </div>
         <div class="rev-note" id="rev-note"></div>
         <div class="ann-list" id="rev-list"></div>
@@ -1623,10 +1624,14 @@ function matchingRun(c) {
 }
 
 // Predicted runs above the confidence slider, most confident first
-function reviewItems(onlyMissing = $('#rev-missing').checked) {
+function reviewItems(onlyMissing = $('#rev-missing').checked, onlySpan = $('#rev-span').checked) {
+  const runs = onlySpan ? state.annotations : [];  // a video without labels shows all predictions
+  const first = runs.length ? Math.min(...runs.map(a => a.waggle_start)) : -Infinity;
+  const last = runs.length ? Math.max(...runs.map(a => a.waggle_end)) : Infinity;
   return (state.clusterData?.consolidated || [])
     .map((c, i) => ({ c, i, gt: matchingRun(c) }))
-    .filter(r => r.c.confidence >= state.predConfThreshold && !(onlyMissing && r.gt))
+    .filter(r => r.c.confidence >= state.predConfThreshold && !(onlyMissing && r.gt)
+      && r.c.temporal_offsets[1] >= first && r.c.temporal_offsets[0] <= last)
     .sort((a, b) => b.c.confidence - a.c.confidence);
 }
 
@@ -1681,7 +1686,7 @@ $('#rev-list').addEventListener('click', (e) => {
   else if (e.target.closest('.edit')) adjustPrediction(i);
   else selectPrediction(i);
 });
-$('#rev-missing').addEventListener('change', (e) => {
+for (const box of ['#rev-missing', '#rev-span']) $(box).addEventListener('change', (e) => {
   e.target.blur();  // so that the shortcuts work again
   renderReviewList();
 });
@@ -1790,7 +1795,7 @@ canvas.addEventListener('dblclick', (e) => {
   if (annEditMode || !state.currentVideo) return;
   const spot = mouseToVideo(e);
   const pad = Math.round(state.videoFps);
-  const shown = state.showPredictions && state.predictionMode === 'clustered' ? reviewItems(false) : [];
+  const shown = state.showPredictions && state.predictionMode === 'clustered' ? reviewItems(false, false) : [];
   const near = shown
     .filter(({ c }) => state.currentFrame >= c.temporal_offsets[0] - pad && state.currentFrame <= c.temporal_offsets[1] + pad)
     .map(({ c, i }) => ({ i, d: Math.hypot(c.position[0] - spot.x, c.position[1] - spot.y) }))
@@ -3387,11 +3392,6 @@ function syncClusterParams() {
   if (pc[timeKey] != null) {
     $('#cl-temporal').value = pc[timeKey];
     $('#cl-temporal-val').textContent = pc[timeKey];
-  } else if (pc.temporal_threshold != null) {
-    // Legacy: convert frames (at ~30fps) to ms
-    const ms = Math.round(pc.temporal_threshold / 30.0 * 1000);
-    $('#cl-temporal').value = ms;
-    $('#cl-temporal-val').textContent = ms;
   }
   if (pc.confidence_threshold != null) {
     $('#cl-conf').value = pc.confidence_threshold;

@@ -113,7 +113,7 @@ val:
 post_process:
   # CROP-LEVEL post-processing: merges the detections of 224 px windows (16 frames) into waggle runs.
   # Tuned 2026-12-20 on the epoch-5 crop predictions of the framecls run, all 123 labelled validation recordings
-  # (scripts/tune_crop_noavg.py --avg false --fit_all; tuned on one half, checked on the other: 0.595 / 0.597, fit on all 0.602).
+  # (tuned on one half, checked on the other: 0.595 / 0.597, fit on all 0.602).
   # Whether the overlap averaging is on makes no difference for crops (0.595 / 0.600 with it), so it is off here as for full frame.
   # For deployment also drop final runs with confidence < 0.3 (crop: precision 0.64 -> 0.75, recall 0.83 -> 0.82, mAP 0.60 -> 0.60).
   average_overlapping: false  # false = window detections go straight to the clustering (true = old averaging, max_temporal_gap_sec 1.0)

@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 import time
 
-from src.utils.eval_utils import (
+from src.tests.reference_eval_utils import (
     yolo_to_img_space,
     yolo_to_img_space_gt,
 )
@@ -607,7 +607,7 @@ def _full_metrics_match(orig, fast, atol=1e-6):
 # Tests: calculate_detection_metrics_parallel
 # ---------------------------------------------------------------------------
 
-from src.utils.eval_utils import calculate_detection_metrics, get_eval_metrics
+from src.tests.reference_eval_utils import calculate_detection_metrics, get_eval_metrics
 from src.utils.eval_utils_fast import (
     calculate_detection_metrics_parallel,
     get_eval_metrics_fast,

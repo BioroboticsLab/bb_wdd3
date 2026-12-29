@@ -206,7 +206,7 @@ def test_no_and_one_detection():
 def test_config_block_to_arguments():
     block = dict(spatial_threshold=49.4, confidence_threshold=0.064, cluster_radius_mm=10.6, temporal_threshold_ms=102)
     assert cluster_options(block)['max_pause_sec'] is None and cluster_options(block)['temporal_threshold_sec'] == 0.102
-    assert cluster_options(block)['temporal_boundary'] == 'mean'  # what the training uses for a config without it
+    assert cluster_options(block)['temporal_boundary'] == 'union'  # for a config without it
     assert cluster_options({**block, 'max_pause_ms': 0})['max_pause_sec'] == 0
     assert cluster_options({**block, 'cluster_radius_mm': None, 'bee_size_multiplier': 1})['cluster_radius_mm'] == 10.6
 

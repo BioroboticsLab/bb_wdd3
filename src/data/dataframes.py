@@ -26,12 +26,9 @@ def skip_train_windows(df, path):
     return df[~drop].reset_index(drop=True)
 
 
-def prepare_dataframes(config, data, seed):
-    """Split the annotation table into train and test windows, with the same steps as main.py.
-
-    main.py and the crop cache builder both call this, so they always see the same windows.
-    Returns (train_df, test_df, train_videos).
-    """
+def split_dataframes(config, data, seed):
+    """Split the annotation table by recording. Returns (train_df, test_df, train_videos, moved_df): moved_df are windows that
+    data.same_video moves from test to training (None without this option)."""
     # Stratified video-level split (stem-based to prevent info-leak between variants):
     # All resolution/fps variants of the same source video go to the same split.
     if config['data'].get('split_file'):  # saved split instead of a random one
@@ -55,6 +52,16 @@ def prepare_dataframes(config, data, seed):
         is_shared = test_df['video_name'].map(get_base_video_stem).isin(shared)
         moved_df, test_df = test_df[is_shared].reset_index(drop=True), test_df[~is_shared].reset_index(drop=True)
         train_videos = set(train_videos) | set(moved_df['video_name'])
+    return train_df, test_df, train_videos, moved_df
+
+
+def prepare_dataframes(config, data, seed):
+    """Train and test windows, with the same steps as main.py.
+
+    main.py and the crop cache builder both call this, so they always see the same windows.
+    Returns (train_df, test_df, train_videos).
+    """
+    train_df, test_df, train_videos, moved_df = split_dataframes(config, data, seed)
 
     # Balance/subsample data
     if config['data']['data_fraction_divisor'] > 1:

@@ -278,6 +278,7 @@ class VideoYoloDatasetTemporalJitter(Dataset):
                 "start_frame": start_frame,
                 "end_frame": end_frame,
                 "res": (original_h, original_w),
+                "origin": (x_min, y_min),  # top left corner of the crop in the frame
                 "augmented": 1 if self.augment else 0,
                 "augmentation": aug_info if self.augment else None,
                 "original_coords": (row.get('x1', 0.0), row.get('y1', 0.0)),

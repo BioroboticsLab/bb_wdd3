@@ -28,16 +28,15 @@ it binds `0.0.0.0`, not localhost — see [Remote access](#remote-access). To ru
 | `--device` | auto | `cuda:0`, `cpu`, … Auto picks a GPU if one is available |
 | `--external-videos` | none | Directory of unannotated video to run inference over |
 | `--config` | `configs/config.yaml` | Config of the checkpoint's run. Needed when the model options or post-processing differ from `configs/config.yaml` |
-| `--eval-videos` | all validation videos | CSV with a `video_name` column. The Evaluate page then scores only these validation videos, e.g. one copy per recording |
 | `--jpeg-quality` | `85` | Quality of the frames sent to the browser. Lower it for a slow connection |
-| `--annotations` | `data/annotations/fps_multires_clean.csv` | Load a different annotation CSV, e.g. a preview of a correction |
+| `--annotations` | `data.annotations` of the config | Load a different annotation CSV, e.g. a preview of a correction |
 | `--lab` | all | Load only these labs: `berlin`, `jerusalem`, `ucsd`, `bristol` (several allowed) |
 | `--filter` | all | Load only videos whose name contains this text, e.g. `berlin2024` or `ds15fps` |
 | `--debug` | off | Flask debug mode |
 
 `--lab` and `--filter` combine (both must match) and shorten startup. Videos keep the train/val
 assignment they have in the full dataset. Evaluation and optimization then cover only the selected
-videos, with a separate results cache per selection. Note that saving optimized parameters still
+videos. Note that saving optimized parameters still
 writes to the shared `configs/config.yaml`.
 
 Configuration is read from `configs/config.yaml` at the repository root, or from the file given with
@@ -45,9 +44,8 @@ Configuration is read from `configs/config.yaml` at the repository root, or from
 
 - `data.split_file` and `data.same_video`: the saved train/validation split. Without `split_file` the
   split is drawn from `train_ratio`.
-- `post_process`: clustering of the crop predictions and of the Evaluate page.
-- `post_process_fullvideo`: clustering of whole-video predictions. Without it `post_process` is used.
-  The time slider sets `max_pause_ms` if the config has it, else `temporal_threshold_ms`.
+- `post_process`, `post_process_fullframe`, `post_process_fullvideo`: clustering of the crops, of the full
+  frames on the Evaluate page and of whole videos (see [configs/README.md](../configs/README.md)). The time slider sets `max_pause_ms` if the config has it, else `temporal_threshold_ms`.
 - `eval.peak_filter` and `eval.dance_level`: peak filter and matching thresholds, as in training.
 
 ## Remote access
@@ -89,8 +87,8 @@ Toggle with the **Predictions** button or `P`. The first dropdown selects what t
 | **Crops at annotations** | predictions on the 224 px crops around the annotated runs. The model is told where to look |
 | **Whole video** | predictions on the whole frames of the whole video, without using the annotations. **Run Inference** computes them |
 
-Whole-video inference follows `scripts/eval_fullframe.py`: frames are shrunk to 640 px on the long
-side and a window starts every 4 frames. The settings in `post_process_fullvideo` were chosen with this.
+Whole-video inference is the full-frame inference of the evaluation: frames are shrunk to 640 px on the long
+side and a window starts every 4 frames (`eval.fullframe` in the config).
 
 Results are stored in `viewer/.pred_cache/` and survive a restart. A retrained checkpoint, a changed
 config or, for crops, a changed annotation table is computed anew; old folders can be deleted.
@@ -114,8 +112,12 @@ between GPU and CPU.
 
 The **Predictions** tab lists the predicted runs above the confidence slider, most confident first.
 **Only missing ones** hides those already in the ground truth: runs that overlap an annotated run in
-time and are at most 1.5 bee lengths away from it. Choose **Whole video** as the source, otherwise the
-list only covers the surroundings of annotated runs.
+time and are at most 1.5 bee lengths away from it. **Only between first and last label** hides those
+outside of the annotated part of the video. Choose **Whole video** as the source, otherwise the list only
+covers the surroundings of annotated runs.
+
+A prediction that is not accepted needs no mark: it counts as a false positive wherever the evaluation
+scores the video.
 
 Selecting a run zooms in on it and marks the bee with a ring. `Space` plays the run in a loop, `P` hides
 the markers, `Z` changes the zoom. Then:
@@ -166,22 +168,21 @@ augmented — the answer to "is the bee even inside the crop?"
 
 The **Evaluate** button, or <http://localhost:5050/eval>.
 
-**Run Evaluation** runs the checkpoint over the whole validation split and reports dance-level mAP,
-precision, recall, F1, coverage, and mean spatial, temporal and directional error. Results are
-cached to disk, so reopening the page does not recompute them; the cache is invalidated when the
-checkpoint's epoch changes.
+The page shows the score of [`src/eval/evaluation.py`](../src/eval/evaluation.py), the same as training and
+`src.eval.ckpt_eval`. The [main README](../README.md#evaluation) describes which recordings, labels and runs count,
+and the three views to choose from: crops, full frame at the labelled runs, full frame from the first to the last
+label.
 
-**Re-clustering** is the reason the dashboard exists. Post-processing parameters — spatial
-threshold, temporal threshold, confidence, `min_samples`, direction threshold, bee-size multiplier —
-have sliders, and changing one re-scores the cached predictions without re-running inference. This
-turns a parameter sweep from an overnight job into a few seconds.
+**Run Evaluation** predicts the videos that have no stored predictions yet. The predictions are kept in
+`viewer/.pred_cache/`, the same as in the main view. The score is computed again whenever a label is edited.
 
-**Optimize** runs an Optuna search over those parameters against a metric you choose (F1, mAP,
-recall, precision). The best parameters found can be written back to `configs/config.yaml`; the
-previous values are backed up to `configs/config.yaml.bak.<timestamp>` first.
+**Re-clustering**: the post-processing parameters have sliders, and changing one scores the stored predictions
+again without running the model.
 
-> A tuned baseline is kept in `configs/post_process_baseline_tim.json`. Restore it if a search
-> produces something worse — the search persists its result over the live config.
+**Optimize** searches for better parameters (Optuna) for the chosen view and metric, dance mAP by default. The
+best ones found can be written to the block of that view in the config; the previous file is kept as
+`<config>.bak.<timestamp>`. The search and its result use the same recordings, so the gain is too optimistic.
+`src.eval.tune` checks on recordings that were not used for the search.
 
 Clicking a video in the results table opens a per-video breakdown of matched and missed dances.
 

@@ -53,29 +53,30 @@ number the repo produces.
 | | **Window level** | **Dance level** |
 |---|---|---|
 | Unit scored | one 16-frame window | one complete waggle run |
-| Position threshold | pixels (10–30) | fraction of frame width (0.02–0.10) |
+| Position threshold | pixels (10–30) | millimetres on the comb (10.6, 21.2, 31.8 = 1, 2, 3 bee lengths) |
 | Answers | "does the model fire in the right cell?" | "did we find the dance?" |
 | Config | `eval.window_level` | `eval.dance_level` |
 | Default | disabled | enabled |
 
 Window-level metrics measure the network in isolation. Dance-level metrics measure the network
 *plus* its post-processing, which is what an actual user of the system cares about — and what the
-paper reports. Both are computed by [`src/eval/ckpt_eval.py`](src/eval/ckpt_eval.py); either can be
-switched off in the config.
+paper reports. Both come from [`src/eval/evaluation.py`](src/eval/evaluation.py), see
+[Evaluation](#evaluation).
 
 ## Repository layout
 
 | Path | What lives there |
 |---|---|
 | `main.py` | Training loop — data loading, augmentation, EMA, AMP, W&B logging |
-| `main_temporal_cls.py` | Training loop for the per-frame temporal-classification variant (`src/models/model_temporal_cls.py`, with its own dataset and loss) |
 | `train.sh` | Wrapper around `main.py`: names the run, copies the config for reproducibility, tees the log |
 | `src/models/` | Model definitions. **`model.py` is the live one**; the other files are earlier variants kept for reference |
 | `src/loss/` | Multi-task loss (objectness, coordinates, direction, temporal) |
 | `src/data/` | Dataset, collator, and the comb-cell annotator |
-| `src/eval/ckpt_eval.py` | Full evaluation of a checkpoint at both levels |
+| `src/eval/evaluation.py` | From the model to the score: labels, inference, post-processing, metrics. Used by training, `ckpt_eval.py`, `tune.py` and the viewer |
+| `src/eval/ckpt_eval.py` | Scores a checkpoint, or saved predictions, on the command line |
+| `src/eval/tune.py` | Searches for better post-processing settings on saved predictions |
 | `src/utils/dance_eval.py` | Cross-window clustering and dance-level metrics |
-| `src/utils/eval_utils.py`, `eval_utils_fast.py` | Window-level metrics; `_fast` is the vectorised equivalent |
+| `src/utils/eval_utils.py`, `eval_utils_fast.py` | Decoding of the model output and window-level metrics |
 | `src/utils/postprocess.py` | Per-window clustering strategies |
 | `viewer/` | Browser dashboard — see [viewer/README.md](viewer/README.md) |
 | `scripts/` | Data ingestion chain (see **Get data**), plus diagnostics and one-off analyses — see [scripts/README.md](scripts/README.md) |
@@ -314,9 +315,8 @@ count or dataset size changed). All hyperparameters (model architecture,
 loss weights, augmentation, post-processing) are set in
 `configs/config.yaml`.
 
-For the per-frame temporal classification variant (alternative temporal
-head, see architecture notes) use `main_temporal_cls.py` with the same
-arguments instead.
+The variant that classifies every frame as waggle or not (alternative temporal
+head) is switched on in the config with `model.temporal_head: frames`.
 
 Training logs to Weights & Biases (project set in `config.yaml`'s
 `logging.wandb_project`); checkpoints save to `./ckpt/<run_name>/`.
@@ -324,17 +324,44 @@ Training logs to Weights & Biases (project set in `config.yaml`'s
 ## Evaluation
 
 ```bash
-python -m src.eval.ckpt_eval --ckpt_path ckpt/clean_split_v1/best.pth
+python -m src.eval.ckpt_eval --config_path ckpt/<run>/config.yaml --ckpt_path ckpt/<run>/best.pth --save preds.pkl
+python -m src.eval.ckpt_eval --config_path ckpt/<run>/config.yaml --predictions preds.pkl    # score again, no GPU needed
 ```
 
-Reports dance mAP, precision/recall/F1, coverage (how many ground-truth dances were found at all),
-and mean spatial, temporal and directional error. Which levels run is controlled by
-`eval.window_level.enabled` and `eval.dance_level.enabled`.
+Reports dance mAP, precision, recall, the errors in position (mm), time and direction, all of it also per lab.
 
-The post-processing parameters that dance-level results depend on — clustering radius, temporal
-threshold, confidence cut, direction threshold, bee-size multiplier — all live under `post_process`
-in the config. They are tuned, not arbitrary; see [configs/README.md](configs/README.md) before
-changing them.
+**One evaluation for everything.** Training, this command, the tuning and the Evaluate page of the viewer all call
+[`src/eval/evaluation.py`](src/eval/evaluation.py), so the same checkpoint gets the same score everywhere. Do not put
+decoding, clustering or matching together anywhere else; a test fails if a file does.
+
+| What | Rule |
+|---|---|
+| **Recordings** | the validation recordings of the split, one copy each: native frame rate, width closest to 1000 px. Without those marked `drop_clip` in `configs/val_review_notes.csv`, e.g. the tunnel experiments |
+| **Labels** | annotation table + label edits of the viewer (`data/annotations/gt_overrides.json`) + `configs/val_review_notes.csv` |
+| **Runs that count** | labelled runs of which the model was shown at least 70 %. Crops are cut around the runs of the annotation table, so runs that were added later can lie outside of them. They count neither as missed nor as false |
+| **Runs deleted in the review** | their time stays in the score, so a prediction there counts as false. Runs marked `ignore_run` in the review notes count neither as missed nor as false |
+| **Settings** | only from the config, see [configs/README.md](configs/README.md) |
+
+Every result shows a short id of its labels. Two scores can only be compared if the id is the same.
+
+There are three views:
+
+| View | Windows that count |
+|---|---|
+| `crops` | 224 px crops around the runs of the annotation table. The model is told where to look |
+| `fullframe` | whole frames, only the windows that overlap a labelled run |
+| `labelled_span` | whole frames, all windows from the first to the last labelled run of a video. A detection without a label counts as an error, so this is only reliable for videos that were reviewed completely in that span |
+
+The label edits are not part of the repository. On a machine without the viewer's file, copy it there or set
+`data.label_edits` in the config. The evaluation stops if it is missing.
+
+To search for better post-processing settings on saved predictions:
+
+```bash
+python -m src.eval.tune --config_path <config> --predictions preds.pkl --view fullframe
+```
+
+It tunes on one half of the recordings and checks on the other. Nothing is written to the config.
 
 ## The viewer
 

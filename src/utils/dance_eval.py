@@ -18,7 +18,6 @@ from collections import defaultdict
 from sklearn.cluster import DBSCAN
 from scipy.optimize import linear_sum_assignment
 from scipy.sparse import csr_matrix
-from tqdm import tqdm
 
 # Scale of every recording: comb cells measured in its own frames (src/data/combcell_annotator/measure_cells.py).
 # The camera distance differs between recordings, also within a lab, so one value per lab is not enough.
@@ -83,7 +82,7 @@ def cluster_options(pp):
                 max_pause_sec=None if pause_ms is None else pause_ms / 1000.0,
                 confidence_threshold=pp['confidence_threshold'], min_samples=pp.get('min_samples', 1),
                 mode=pp.get('mode', 'mean'), direction_threshold_deg=pp.get('direction_threshold_deg', 30.0),
-                cluster_radius_mm=radius_mm(pp), temporal_boundary=pp.get('temporal_boundary', 'mean'),
+                cluster_radius_mm=radius_mm(pp), temporal_boundary=pp.get('temporal_boundary', 'union'),
                 merge_fragments=pp.get('merge_fragments'))
 
 
@@ -135,71 +134,6 @@ def _fps_for(video_fps, video_name):
         stacklevel=3,
     )
     return DEFAULT_FPS
-
-# ─── Crop origin computation ─────────────────────────────────────────────────
-
-def compute_crop_origins(test_df, crop_w=224, crop_h=224, all_original_res=None, cache=None):
-    """
-    Compute the (x_min, y_min) crop origin for each window in test_df.
-    
-    IMPORTANT: VideoYoloDataset.__getitem__ applies a deterministic random
-    offset (seeded by sample index) even when is_training=False. We must
-    replicate that exact offset here so that decoded crop-space positions
-    map back to the correct frame-space coordinates.
-    
-    The offset logic (dataset.py L142-154):
-        rng = RandomState(seed=idx)
-        margin = int(crop_w * 0.2)
-        max_offset = (crop_w // 2) - margin
-        offset_x = rng.randint(-max_offset, max_offset + 1)
-        offset_y = rng.randint(-max_offset, max_offset + 1)
-        x_min = clamp(gt_x - crop_w/2 + offset_x, 0, orig_w - crop_w)
-    
-    Args:
-        test_df: DataFrame with x1, y1 columns (GT pixel positions)
-        crop_w, crop_h: crop dimensions (default 224)
-        all_original_res: list of (H, W) tuples per window, or None
-                          if None, uses a large default so clamping rarely triggers
-        cache: the dataset's CropCache, or None. Cached crops were cut at the position
-               stored in the cache, which differs once rows are added or removed.
-    
-    Returns:
-        list of (x_min, y_min) tuples, one per window
-    """
-    # Replicate dataset's deterministic random offset
-    margin_x = int(crop_w * 0.2)
-    margin_y = int(crop_h * 0.2)
-    max_offset_x = (crop_w // 2) - margin_x
-    max_offset_y = (crop_h // 2) - margin_y
-    
-    origins = []
-    for i in range(len(test_df)):
-        row = test_df.iloc[i]
-        gt_x, gt_y = float(row['x1']), float(row['y1'])
-        
-        if all_original_res is not None:
-            orig_h, orig_w = all_original_res[i]
-        else:
-            orig_h, orig_w = 9999, 9999
-        
-        # Same RNG seed as VideoYoloDataset.__getitem__ (dataset.py L143)
-        rng = np.random.RandomState(seed=i)
-        offset_x = rng.randint(-max_offset_x, max_offset_x + 1)
-        offset_y = rng.randint(-max_offset_y, max_offset_y + 1)
-        
-        x_min_ideal = int(gt_x - crop_w / 2) + offset_x
-        y_min_ideal = int(gt_y - crop_h / 2) + offset_y
-        x_min = max(0, min(int(orig_w - crop_w), x_min_ideal))
-        y_min = max(0, min(int(orig_h - crop_h), y_min_ideal))
-        origins.append((x_min, y_min))
-
-    if cache is not None:
-        for i, r in enumerate(cache.rows_for(test_df)):
-            if r >= 0:
-                origins[i] = (int(cache.index['x_min'][r]), int(cache.index['y_min'][r]))
-
-    return origins
-
 
 # ─── GT deduplication ─────────────────────────────────────────────────────────
 
@@ -253,7 +187,7 @@ def deduplicate_gt_dances(test_df):
 
 def labelled_windows(video_names, starts, ends, gt_dances):
     """For each window: does it overlap a labelled run of its video? Between the labelled runs there can be dances that
-    nobody labelled, so whole videos can only be scored if they are completely labelled."""
+    nobody labelled, so the time between them can only be scored after a complete review."""
     return [any(s < g['temporal_offsets'][1] and e > g['temporal_offsets'][0] for g in gt_dances.get(v, []))
             for v, s, e in zip(video_names, starts, ends)]
 
@@ -750,28 +684,13 @@ def compute_dance_level_metrics(
     pos_thresholds_mm=None,
     iou_threshold_range=None,
     angular_thresholds=None,
-    max_dets=None,
-    show_progress=False,
 ):
     """
     Match predicted waggle runs against GT dances per video, using STD
     thresholds.
 
-    show_progress: print a tqdm bar over the pos x iou x angular threshold
-        sweep. off by default since this gets called a ton during optuna
-        search / dashboard reclustering and a bar every call would be noisy
-        -- turn on for a one-off script run where you want to see it's not
-        actually stuck.
-
     Predictions use normalized [0,1] positions, GTs pixels of the frame. Distances between them
     are taken in mm on the comb, with the scale of the recording (px_per_mm).
-
-    max_dets: like pycocotools' COCOeval.params.maxDets -- keep only the
-        top-`max_dets` highest-confidence predicted runs per video before
-        computing AP, instead of every run (including DBSCAN noise-point
-        fragments) unconditionally. None (default) preserves the exact
-        existing unbounded behavior, so results with/without a cap can be
-        compared directly by only passing this on one of the two calls.
 
     Args:
         predicted_runs: dict {video_name: [pred_dict, ...]}
@@ -782,7 +701,9 @@ def compute_dance_level_metrics(
         angular_thresholds: list of angular thresholds in degrees
     
     Returns:
-        dict with keys: map, precision, recall, f1, coverage, spatial, temporal, directional
+        dict with keys: comprehensive, coverage, counts, spatial, temporal, directional, and for the middle one of all limits:
+        limits (mm, temporal IoU, degrees), criteria (share of true runs with a prediction within the position limit at the same time, and also
+        the time limit, and also the angle limit) and matches [dict(video, true, predicted, error_mm, temporal_iou, error_deg)]
     """
     if pos_thresholds_mm is None:
         pos_thresholds_mm = POS_LIMITS_MM
@@ -819,8 +740,6 @@ def compute_dance_level_metrics(
 
     for vname in all_videos:
         vpreds = predicted_runs.get(vname, [])
-        if max_dets is not None and len(vpreds) > max_dets:
-            vpreds = sorted(vpreds, key=lambda p: p['confidence'], reverse=True)[:max_dets]
         vgts = gt_norm.get(vname, [])
         total_gt += len(vgts)
 
@@ -830,9 +749,6 @@ def compute_dance_level_metrics(
     # deterministic tiebreak for equal-confidence predictions
     all_preds_flat.sort(key=lambda x: (-x[0], x[1], x[2]))
     
-    if total_gt == 0 or not all_preds_flat:
-        return _empty_dance_metrics()
-
     # pos_dist/tiou/ang_err only depend on the (pred, gt) pair, not on the
     # threshold combo -- so compute them once here instead of redoing it
     # inside the combo sweep below for every combo. Same result, way less
@@ -873,17 +789,14 @@ def compute_dance_level_metrics(
     all_matched_pairs = []
 
     combos = list(itertools.product(pos_thresholds_mm, iou_thresholds, angular_thresholds))
-    combo_iter = tqdm(combos, desc='Dance-level threshold sweep', leave=False) if show_progress else combos
 
-    for pos_threshold, iou_threshold, angular_threshold in combo_iter:
+    for pos_threshold, iou_threshold, angular_threshold in combos:
         # Greedy confidence sweep
         matched_gts = {vname: set() for vname in all_videos}
         tp_flags = []
         matched_pairs = []
 
         for conf, vname, _idx, pred in all_preds_flat:
-            vgts = gt_norm.get(vname, [])
-
             best_cost = float('inf')
             best_gt_idx = None
 
@@ -900,12 +813,12 @@ def compute_dance_level_metrics(
                     if cost < best_cost:
                         best_cost = cost
                         best_gt_idx = gt_idx
-                        best_dist = pos_dist
+                        best_match = (vname, gt_idx, pred, pos_dist, tiou, ang_err)
 
             if best_gt_idx is not None:
                 matched_gts[vname].add(best_gt_idx)
                 tp_flags.append(1)
-                matched_pairs.append((vgts[best_gt_idx], pred, best_dist))
+                matched_pairs.append(best_match)
             else:
                 tp_flags.append(0)
         
@@ -920,7 +833,7 @@ def compute_dance_level_metrics(
         tp_cumsum = np.cumsum(tp_flags)
         n_preds = np.arange(1, len(tp_flags) + 1)
         precisions = tp_cumsum / n_preds
-        recalls = tp_cumsum / total_gt
+        recalls = tp_cumsum / max(total_gt, 1)
         
         precisions = np.maximum.accumulate(precisions[::-1])[::-1]
         
@@ -940,62 +853,39 @@ def compute_dance_level_metrics(
     
     # Use mid-threshold matched pairs for detailed metrics
     mid_idx = len(all_matched_pairs) // 2
-    mid_pairs = all_matched_pairs[mid_idx] if all_matched_pairs else []
+    mid_pairs = [dict(video=v, true=gt_dances[v][i], predicted=pred, error_mm=float(mm), temporal_iou=float(tiou), error_deg=float(deg))
+                 for v, i, pred, mm, tiou, deg in all_matched_pairs[mid_idx]]
+
+    limits = combos[mid_idx]
+    reached = {'position': set(), 'time': set(), 'angle': set()}
+    for (vname, _), pairs in pair_geometry.items():
+        for gt_idx, pos_dist, tiou, ang_err in pairs:
+            for criterion, ok in zip(reached, (pos_dist <= limits[0] and tiou > 0, tiou >= limits[1], ang_err <= limits[2])):
+                if not ok:
+                    break
+                reached[criterion].add((vname, gt_idx))
     
     # Spatial metrics on matched pairs
     if mid_pairs:
-        pos_errors = []
-        temporal_ious = []
-        angular_errors = []
-        start_errors = []
-        end_errors = []
-        start_errors_signed = []
-        end_errors_signed = []
-        duration_accuracies = []
-
-        for gt, pred, pos_err in mid_pairs:
-            pos_errors.append(pos_err)  # mm
-
-            # Temporal IoU
-            gt_s, gt_e = gt['temporal_offsets']
-            pr_s, pr_e = pred['temporal_offsets']
-            inter = max(0, min(gt_e, pr_e) - max(gt_s, pr_s))
-            union = max(gt_e, pr_e) - min(gt_s, pr_s)
-            temporal_ious.append(inter / union if union > 0 else 0)
-
-            # Start/end boundary errors (frame units, same convention as
-            # window-level: signed negative = predicted too early)
-            start_errors.append(abs(gt_s - pr_s))
-            end_errors.append(abs(gt_e - pr_e))
-            start_errors_signed.append(pr_s - gt_s)
-            end_errors_signed.append(pr_e - gt_e)
-
-            pred_dur = pr_e - pr_s
-            gt_dur = gt_e - gt_s
-            dur_acc = (1 - abs(pred_dur - gt_dur) / max(pred_dur, gt_dur)
-                       if max(pred_dur, gt_dur) > 0 else 1.0)
-            duration_accuracies.append(dur_acc)
-
-            # Angular error
-            gt_d = np.array(gt['direction'])
-            pr_d = np.array(pred['direction'])
-            gt_d = gt_d / (np.linalg.norm(gt_d) + 1e-8)
-            pr_d = pr_d / (np.linalg.norm(pr_d) + 1e-8)
-            angular_errors.append(
-                np.degrees(np.arccos(np.clip(np.dot(gt_d, pr_d), -1, 1)))
-            )
+        pos_errors = [m['error_mm'] for m in mid_pairs]
+        temporal_ious = [m['temporal_iou'] for m in mid_pairs]
+        angular_errors = [m['error_deg'] for m in mid_pairs]
+        # start and end errors in frames, same convention as window-level: negative = predicted too early
+        true, predicted = (np.array([m[k]['temporal_offsets'] for m in mid_pairs], dtype=float) for k in ('true', 'predicted'))
+        start_errors_signed, end_errors_signed = (predicted - true).T
+        durations = np.stack([predicted[:, 1] - predicted[:, 0], true[:, 1] - true[:, 0]])
+        longer = durations.max(axis=0)
+        duration_accuracies = np.where(longer > 0, 1 - np.abs(durations[0] - durations[1]) / np.where(longer > 0, longer, 1), 1.0)
 
         spatial = {
             'mean_error': float(np.mean(pos_errors)),
             'median_error': float(np.median(pos_errors)),
         }
-        start_errors_signed = np.array(start_errors_signed)
-        end_errors_signed = np.array(end_errors_signed)
         temporal = {
             'mean_iou': float(np.mean(temporal_ious)),
             'median_iou': float(np.median(temporal_ious)),
-            'mean_start_error': float(np.mean(start_errors)),
-            'mean_end_error': float(np.mean(end_errors)),
+            'mean_start_error': float(np.mean(np.abs(start_errors_signed))),
+            'mean_end_error': float(np.mean(np.abs(end_errors_signed))),
             'me_start': float(np.mean(start_errors_signed)),  # bias: <0 too early, >0 too late
             'me_end': float(np.mean(end_errors_signed)),
             'mse_start': float(np.mean(start_errors_signed ** 2)),
@@ -1016,7 +906,7 @@ def compute_dance_level_metrics(
         }
         directional = {'mean_error': 0, 'median_error': 0}
     
-    # Coverage (based on all_preds_flat, which reflects any max_dets truncation)
+    # Coverage
     total_preds = len(all_preds_flat)
     n_detected = len(mid_pairs)
     
@@ -1045,6 +935,9 @@ def compute_dance_level_metrics(
             'n_predicted_runs': total_preds,
             'n_matched': n_detected,
         },
+        'limits': limits,
+        'criteria': {k: len(v) / total_gt if total_gt else 0 for k, v in reached.items()},
+        'matches': mid_pairs,
     }
 
 
@@ -1053,32 +946,11 @@ def compute_per_lab_dance_metrics(predicted_runs, gt_dances, gt_video_resolution
 
     Returns {lab name: metrics dict}. Labs come from lab_source() of the videos that have true dances.
     """
-    labs = sorted({lab_source(v) for v in gt_dances})
+    labs = sorted({lab_source(v) for v, dances in gt_dances.items() if dances})
     return {
         lab: compute_dance_level_metrics(
             {v: runs for v, runs in predicted_runs.items() if lab_source(v) == lab},
             {v: dances for v, dances in gt_dances.items() if lab_source(v) == lab},
             gt_video_resolutions, **kwargs)
         for lab in labs
-    }
-
-
-def _empty_dance_metrics():
-    return {
-        'level': 'waggle_run',
-        'comprehensive': {'map': 0, 'mean_precision': 0, 'mean_recall': 0, 'mean_f1': 0},
-        'spatial': {'mean_error': 0, 'median_error': 0},
-        'temporal': {
-            'mean_iou': 0, 'median_iou': 0,
-            'mean_start_error': 0, 'mean_end_error': 0,
-            'me_start': 0, 'me_end': 0, 'mse_start': 0, 'mse_end': 0,
-            'duration_accuracy': 0,
-        },
-        'directional': {'mean_error': 0, 'median_error': 0},
-        'coverage': {
-            'total_gt_dances': 0, 'total_predicted_runs': 0,
-            'detected_dances': 0, 'missed_dances': 0,
-            'recall': 0, 'precision': 0,
-        },
-        'counts': {'n_videos': 0, 'n_gt_dances': 0, 'n_predicted_runs': 0, 'n_matched': 0},
     }
