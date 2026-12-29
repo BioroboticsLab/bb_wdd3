@@ -302,6 +302,7 @@ print(f"  {len(annotations_df):,} rows, {len(all_video_names)} videos")
 
 # Compute train/val split (stem-based to prevent info-leak between variants)
 print("Computing train/val split …")
+from src.utils.dance_eval import radius_mm
 from src.utils.video_utils import train_val_split_videos
 with open(CONFIG_PATH) as _f:
     _config = yaml.safe_load(_f)
@@ -379,8 +380,20 @@ def average_if_enabled(pp, preds, *args, **kwargs):
 
 
 def cluster_options(pp):
-    """Clustering options without a slider in the viewer."""
-    return {'bee_table': pp.get('bee_table'), 'temporal_boundary': pp.get('temporal_boundary', 'union')}
+    """Clustering arguments of a config block. Without temporal_boundary in the config the viewer takes union."""
+    from src.utils.dance_eval import cluster_options as options
+    return options({'temporal_boundary': 'union', **pp})
+
+
+CLUSTER_KEYS = ('spatial_threshold', 'temporal_threshold_ms', 'max_pause_ms', 'confidence_threshold', 'min_samples', 'mode',
+                'direction_threshold_deg', 'cluster_radius_mm')
+
+
+def with_request(pp, params):
+    """Config block with the values of a request. temporal_threshold_ms alone means: distance of the midpoints, no pause."""
+    kind = {'mode': str, 'min_samples': int}
+    numbers = {k: None if params[k] is None else kind.get(k, float)(params[k]) for k in CLUSTER_KEYS if k in params}
+    return {**pp, **({'max_pause_ms': None} if 'temporal_threshold_ms' in params else {}), **params, **numbers}
 
 
 def stored_predictions(engine, kind, video_name, result=None):
@@ -410,7 +423,7 @@ def dance_thresholds():
     """Thresholds for the dance-level score: eval.dance_level of the config (defaults of the metric if not set)."""
     dl = _config['eval'].get('dance_level') or {}
     iou = dl.get('iou_thresholds')
-    return {'pos_thresholds': dl.get('pos_thresholds'), 'iou_threshold_range': tuple(iou) if iou else None,
+    return {'pos_thresholds_mm': dl.get('pos_thresholds_mm'), 'iou_threshold_range': tuple(iou) if iou else None,
             'angular_thresholds': dl.get('angular_thresholds')}
 
 
@@ -884,11 +897,7 @@ class SlidingWindowInference:
         pooled = average_if_enabled(pp, per_window, origins, names, window_ranges=ranges, video_fps={video_name: fps})
         runs = cross_window_cluster_predictions(
             pooled, origins, names, resolutions, video_fps={video_name: fps},
-            spatial_threshold=pp['spatial_threshold'],
-            temporal_threshold_sec=pp.get('temporal_threshold_ms', 300) / 1000.0,
-            confidence_threshold=pp['confidence_threshold'], min_samples=pp.get('min_samples', 1),
-            mode=pp.get('mode', 'mean'), direction_threshold_deg=pp.get('direction_threshold_deg', 30.0),
-            bee_size_multiplier=pp.get('bee_size_multiplier'), **cluster_options(pp),
+            **cluster_options(pp),
         ).get(video_name, [])
         raw = [det for dets in per_window for det in dets]
         print(f"  {video_name}: {len(raw)} detections in {len(per_window)} windows -> {len(runs)} runs", flush=True)
@@ -1014,14 +1023,7 @@ class EvaluationEngine:
                             averaged, self._cached_crop_origins, video_names,
                             self._cached_original_res,
                             video_fps=video_fps,
-                            spatial_threshold=pp.get('spatial_threshold', 30),
-                            temporal_threshold_sec=pp.get('temporal_threshold_ms', 300) / 1000.0,
-                            confidence_threshold=pp.get('confidence_threshold', 0.0),
-                            min_samples=pp.get('min_samples', 1),
-                            mode=pp.get('mode', 'mean'),
-                            direction_threshold_deg=pp.get('direction_threshold_deg', 30.0),
-                            bee_size_multiplier=pp.get('bee_size_multiplier'),
-                            **cluster_options(pp),
+                            **cluster_options({'confidence_threshold': 0.0, **pp}),
                         )
                         dance_metrics = compute_dance_level_metrics(
                             predicted_runs, gt_dances, video_res, **dance_thresholds())
@@ -1029,7 +1031,7 @@ class EvaluationEngine:
                         print(f"  🔧 Recomputed dance metrics: "
                               f"mAP={dance_metrics['comprehensive']['map']:.3f}, "
                               f"Recall={dance_metrics['coverage']['recall']:.3f}, "
-                              f"SpatErr={dance_metrics['spatial']['mean_error']:.4f}",
+                              f"SpatErr={dance_metrics['spatial']['mean_error']:.1f} mm",
                               flush=True)
                 else:
                     self._cached_crop_origins = cache.get('crop_origins')
@@ -1406,13 +1408,6 @@ class EvaluationEngine:
                 all_video_names,
                 all_original_res,
                 video_fps=video_fps,
-                spatial_threshold=config['post_process']['spatial_threshold'],
-                temporal_threshold_sec=config['post_process'].get('temporal_threshold_ms', 300) / 1000.0,
-                confidence_threshold=config['post_process']['confidence_threshold'],
-                min_samples=config['post_process'].get('min_samples', 1),
-                mode=config['post_process'].get('mode', 'mean'),
-                direction_threshold_deg=config['post_process'].get('direction_threshold_deg', 30.0),
-                bee_size_multiplier=config['post_process'].get('bee_size_multiplier'),
                 **cluster_options(config['post_process']),
             )
 
@@ -1477,12 +1472,13 @@ class EvaluationEngine:
                         'spatial_threshold': config['post_process']['spatial_threshold'],
                         'temporal_threshold': config['post_process']['temporal_threshold'],
                         'temporal_threshold_ms': config['post_process'].get('temporal_threshold_ms', 300),
+                        'max_pause_ms': config['post_process'].get('max_pause_ms'),
                         'confidence_threshold': config['post_process']['confidence_threshold'],
                         'strategy': config['post_process']['strategy'],
                         'mode': config['post_process']['mode'],
                         'min_samples': config['post_process'].get('min_samples', 1),
                         'direction_threshold_deg': config['post_process'].get('direction_threshold_deg', 30.0),
-                        'bee_size_multiplier': config['post_process'].get('bee_size_multiplier'),
+                        'cluster_radius_mm': radius_mm(config['post_process']),
                     },
                 },
                 'n_val_windows': int(len(test_df)),
@@ -1549,16 +1545,8 @@ class EvaluationEngine:
         all_video_names = self._cached_video_names
 
         # Merge defaults with provided params
-        pp = {
-            'spatial_threshold': config['post_process']['spatial_threshold'],
-            'temporal_threshold_ms': config['post_process'].get('temporal_threshold_ms', 300),
-            'confidence_threshold': config['post_process']['confidence_threshold'],
-            'mode': config['post_process']['mode'],
-            'min_samples': config['post_process'].get('min_samples', 1),
-            'direction_threshold_deg': config['post_process'].get('direction_threshold_deg', 30.0),
-            'bee_size_multiplier': config['post_process'].get('bee_size_multiplier'),
-        }
-        pp.update(post_params)
+        pp = with_request({'temporal_threshold_ms': 300, 'min_samples': 1, 'direction_threshold_deg': 30.0, **config['post_process'],
+                           'cluster_radius_mm': radius_mm(config['post_process']), 'bee_size_multiplier': None}, post_params)
 
         t0 = _time.time()
 
@@ -1595,14 +1583,7 @@ class EvaluationEngine:
         predicted_runs = cross_window_cluster_predictions(
             averaged_preds, crop_origins, all_video_names, original_res,
             video_fps=self._cached_video_fps,
-            spatial_threshold=pp.get('spatial_threshold', 30.0),
-            temporal_threshold_sec=pp.get('temporal_threshold_ms', 300) / 1000.0,
-            confidence_threshold=pp.get('confidence_threshold', 0.5),
-            min_samples=pp.get('min_samples', 1),
-            mode=pp.get('mode', 'mean'),
-            direction_threshold_deg=pp.get('direction_threshold_deg', 30.0),
-            bee_size_multiplier=pp.get('bee_size_multiplier'),  # None = unchanged default behavior
-            **cluster_options(config['post_process']),
+            **cluster_options(pp),
         )
 
         # 3. Dance-level metrics
@@ -1699,11 +1680,11 @@ def api_recordings():
 @app.route("/api/video/<path:video_name>/info")
 def api_video_info(video_name):
     """Get video file metadata (resolution, fps, frame count) and the length of a bee in pixels."""
-    from src.utils.dance_eval import BEE_LENGTH_FRACTION_LOSS, bee_table_key, lab_source
+    from src.utils.dance_eval import CELL_MM, px_per_mm
     try:
         info = frame_server.get_video_info(video_name)
-        key = bee_table_key(video_name, lab_source(video_name))
-        info['bee_length_px'] = BEE_LENGTH_FRACTION_LOSS.get(key, 0.045) * info['width']  # 0.045: average of the labs
+        scale = px_per_mm(video_name, info['width'])
+        info['bee_length_px'] = 2 * CELL_MM * scale if scale else 0.045 * info['width']  # scale unknown: rough size for the zoom only
         return jsonify(info)
     except FileNotFoundError:
         return jsonify({"error": f"Video not found: {video_name}"}), 404
@@ -1870,7 +1851,8 @@ def api_cluster(video_name):
 
     Accepts JSON body with:
       spatial_threshold: DBSCAN eps in reference pixels (at 1000px width)
-      temporal_threshold_ms: temporal proximity in milliseconds
+      temporal_threshold_ms: temporal proximity in milliseconds (distance of the midpoints)
+      max_pause_ms: instead of it, the largest pause between two detections
       confidence_threshold: minimum confidence to include
       min_samples: DBSCAN min_samples
       mode: 'mean' or 'median'
@@ -1896,34 +1878,20 @@ def api_cluster(video_name):
         return jsonify({"error": "No cached predictions for this video. Run inference first."}), 404
 
     # Parse clustering parameters from request body (same units as eval page)
-    spatial_threshold = float(params.get('spatial_threshold', 30.0))
-    temporal_threshold_ms = float(params.get('temporal_threshold_ms', 300))
-    confidence_threshold = float(params.get('confidence_threshold', 0.0))
-    min_samples = int(params.get('min_samples', 1))
-    mode = params.get('mode', 'median')
-    # None = unchanged default behavior (matches recluster() / ckpt_eval.py)
-    bee_size_multiplier = params.get('bee_size_multiplier')
-    if bee_size_multiplier is not None:
-        bee_size_multiplier = float(bee_size_multiplier)
+    used = with_request(pp, {
+        'spatial_threshold': 30.0, 'confidence_threshold': 0.0, 'min_samples': 1, 'mode': 'median',
+        'direction_threshold_deg': 30.0, 'cluster_radius_mm': None, 'bee_size_multiplier': None,
+        **{k: params[k] for k in CLUSTER_KEYS if k in params}})
 
     # Run clustering using the unified eval pipeline
     import copy
     preds_copy = copy.deepcopy(crop_space_preds)
     v_names = [video_name] * len(preds_copy)
 
-    direction_threshold_deg = float(params.get('direction_threshold_deg', 30.0))
-
     predicted_runs = cross_window_cluster_predictions(
         preds_copy, crop_origins, v_names, video_resolutions,
         video_fps={video_name: video_fps_val},
-        spatial_threshold=spatial_threshold,
-        temporal_threshold_sec=temporal_threshold_ms / 1000.0,
-        confidence_threshold=confidence_threshold,
-        min_samples=min_samples,
-        mode=mode,
-        direction_threshold_deg=direction_threshold_deg,
-        bee_size_multiplier=bee_size_multiplier,
-        **cluster_options(pp),
+        **cluster_options(used),
     )
 
     # Convert normalized [0,1] → pixel space for frontend canvas rendering
@@ -1959,15 +1927,7 @@ def api_cluster(video_name):
         'consolidated': consolidated,
         'n_clusters': len(consolidated),
         'n_noise': len(raw_preds) - sum(c.get('n_detections', 1) for c in consolidated),
-        'params': {
-            'spatial_threshold': spatial_threshold,
-            'temporal_threshold_ms': temporal_threshold_ms,
-            'confidence_threshold': confidence_threshold,
-            'min_samples': min_samples,
-            'mode': mode,
-            'direction_threshold_deg': direction_threshold_deg,
-            'bee_size_multiplier': bee_size_multiplier,
-        },
+        'params': {k: used.get(k) for k in CLUSTER_KEYS},
     }))
 
 
@@ -2158,6 +2118,8 @@ def api_eval_recluster():
         pp['temporal_threshold'] = int(params['temporal_threshold'])
     if 'temporal_threshold_ms' in params:
         pp['temporal_threshold_ms'] = float(params['temporal_threshold_ms'])
+    if 'max_pause_ms' in params:
+        pp['max_pause_ms'] = float(params['max_pause_ms']) if params['max_pause_ms'] is not None else None
     if 'confidence_threshold' in params:
         pp['confidence_threshold'] = float(params['confidence_threshold'])
     if 'strategy' in params:
@@ -2168,9 +2130,9 @@ def api_eval_recluster():
         pp['min_samples'] = int(params['min_samples'])
     if 'direction_threshold_deg' in params:
         pp['direction_threshold_deg'] = float(params['direction_threshold_deg'])
-    if 'bee_size_multiplier' in params:
-        pp['bee_size_multiplier'] = (
-            float(params['bee_size_multiplier']) if params['bee_size_multiplier'] is not None else None
+    if 'cluster_radius_mm' in params:
+        pp['cluster_radius_mm'] = (
+            float(params['cluster_radius_mm']) if params['cluster_radius_mm'] is not None else None
         )
     if 'remove_outliers' in params:
         pp['remove_outliers'] = bool(params['remove_outliers'])
@@ -2225,7 +2187,7 @@ def api_eval_optimize():
     n_trials = int(params.get('n_trials', 60))
     metric = params.get('metric', 'f1')  # f1, map, recall, precision
     ranges = params.get('ranges', {})
-    # Opt-in: search bee_size_multiplier (N bee-lengths) instead of a fixed
+    # Opt-in: search cluster_radius_mm (millimetres on the comb) instead of a fixed
     # spatial_threshold. Off by default -- omitting this flag reproduces the
     # exact existing search unchanged.
     bee_size_aware = bool(params.get('bee_size_aware', False))
@@ -2241,10 +2203,10 @@ def api_eval_optimize():
     ms_hi = int(ranges.get('min_samples_max', 5))
     dr_lo = float(ranges.get('direction_deg_min', 0))
     dr_hi = float(ranges.get('direction_deg_max', 90))
-    # "N bee-lengths" -- how many bee-lengths apart still counts as the same
+    # How many millimetres apart still counts as the same
     # dance. Only used when bee_size_aware is True.
-    n_lo = float(ranges.get('bee_n_min', 0.5))
-    n_hi = float(ranges.get('bee_n_max', 20.0))
+    n_lo = float(ranges.get('radius_mm_min', 5.0))
+    n_hi = float(ranges.get('radius_mm_max', 200.0))
 
     _optim_state.update(
         running=True, trial_current=0, trial_total=n_trials,
@@ -2253,26 +2215,31 @@ def api_eval_optimize():
         final_results=None,
     )
 
+    # The time limit that the config uses
+    time_key = ('max_pause_ms' if evaluation_engine._cached_config['post_process'].get('max_pause_ms') is not None
+                else 'temporal_threshold_ms')
+
     def _run_optimization():
         def objective(trial):
             # spatial_threshold stays in the search either way: it's still the
-            # fallback eps for any video whose lab isn't in BEE_LENGTH_FRACTION,
+            # fallback eps for any video of unknown scale,
             # and it's the only spatial parameter at all when bee_size_aware=False.
             spatial = trial.suggest_float('spatial_threshold', sp_lo, sp_hi)
-            temporal_ms = trial.suggest_float('temporal_threshold_ms', tp_lo, tp_hi, log=True)
+            time_limit = (trial.suggest_float(time_key, 0, 200) if time_key == 'max_pause_ms'
+                          else trial.suggest_float(time_key, tp_lo, tp_hi, log=True))
             conf = trial.suggest_float('confidence_threshold', cf_lo, cf_hi)
             min_samp = trial.suggest_int('min_samples', ms_lo, ms_hi)
             dir_deg = trial.suggest_float('direction_threshold_deg', dr_lo, dr_hi, step=5)
-            bee_n = trial.suggest_float('bee_size_multiplier', n_lo, n_hi) if bee_size_aware else None
+            radius = trial.suggest_float('cluster_radius_mm', n_lo, n_hi) if bee_size_aware else None
             mode = trial.suggest_categorical('mode', ['mean', 'median'])
 
             pp = {
                 'spatial_threshold': spatial,
-                'temporal_threshold_ms': temporal_ms,
+                time_key: time_limit,
                 'confidence_threshold': conf,
                 'min_samples': min_samp,
                 'direction_threshold_deg': dir_deg,
-                'bee_size_multiplier': bee_n,
+                'cluster_radius_mm': radius,
                 'mode': mode,
             }
             results = evaluation_engine.recluster(pp, verbose=False)
@@ -2324,14 +2291,14 @@ def api_eval_optimize():
             best = study.best_params
             best_pp = {
                 'spatial_threshold': best['spatial_threshold'],
-                'temporal_threshold_ms': best['temporal_threshold_ms'],
+                time_key: best[time_key],
                 'confidence_threshold': best['confidence_threshold'],
                 'min_samples': best['min_samples'],
                 'direction_threshold_deg': best['direction_threshold_deg'],
                 'mode': best['mode'],
             }
             if bee_size_aware:
-                best_pp['bee_size_multiplier'] = best['bee_size_multiplier']
+                best_pp['cluster_radius_mm'] = best['cluster_radius_mm']
             # Apply the best params as a final recluster so the dashboard updates
             final_results = evaluation_engine.recluster(best_pp)
 
@@ -2350,7 +2317,7 @@ def api_eval_optimize():
             print(f"  🔍 Optimization complete: {n_trials} trials in {elapsed:.1f}s", flush=True)
             print(f"     Best {metric}={study.best_value:.4f}: "
                   f"spatial={best['spatial_threshold']:.1f}, "
-                  f"temporal_ms={best['temporal_threshold_ms']:.0f}, "
+                  f"{time_key}={best[time_key]:.0f}, "
                   f"conf={best['confidence_threshold']:.3f}, "
                   f"min_samples={best['min_samples']}, "
                   f"dir_deg={best['direction_threshold_deg']:.0f}", flush=True)
@@ -2395,8 +2362,9 @@ def api_config_post_process():
         with open(CONFIG_PATH) as f:
             config = yaml.safe_load(f)
         crops = config.get("post_process", {})
-        return jsonify({"post_process": crops,
-                        "post_process_fullvideo": config.get("post_process_fullvideo") or crops})
+        full = config.get("post_process_fullvideo") or crops
+        return jsonify({"post_process": {**crops, "cluster_radius_mm": radius_mm(crops)},
+                        "post_process_fullvideo": {**full, "cluster_radius_mm": radius_mm(full)}})
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
@@ -2406,7 +2374,7 @@ def api_config_update_post_process():
     """Persist optimized post_process parameters to config.yaml.
 
     Accepts JSON body with any of:
-      spatial_threshold, temporal_threshold_ms, confidence_threshold,
+      spatial_threshold, temporal_threshold_ms, max_pause_ms, confidence_threshold,
       min_samples, direction_threshold_deg
 
     Creates a timestamped backup before writing.
@@ -2421,10 +2389,11 @@ def api_config_update_post_process():
     ALLOWED = {
         'spatial_threshold': (int, float),
         'temporal_threshold_ms': (int, float),
+        'max_pause_ms': (int, float),
         'confidence_threshold': (int, float),
         'min_samples': (int,),
         'direction_threshold_deg': (int, float),
-        'bee_size_multiplier': (int, float),
+        'cluster_radius_mm': (int, float),
         'mode': (str,),
     }
 
@@ -2544,11 +2513,7 @@ def api_eval_video(video_name):
     # Predicted runs for this video (re-compute from cached data)
     # Allow query-param overrides for re-clustering
     from flask import request as _req
-    spatial_th = float(_req.args.get('spatial_threshold', config['post_process']['spatial_threshold']))
-    temporal_th_ms = float(_req.args.get('temporal_threshold_ms', config['post_process'].get('temporal_threshold_ms', 300)))
-    conf_th = float(_req.args.get('confidence_threshold', config['post_process']['confidence_threshold']))
-    min_samp = int(_req.args.get('min_samples', config['post_process'].get('min_samples', 1)))
-    dir_th_deg = float(_req.args.get('direction_threshold_deg', config['post_process'].get('direction_threshold_deg', 30.0)))
+    used = with_request(config['post_process'], {k: _req.args[k] for k in CLUSTER_KEYS if k in _req.args})
 
     if v_origins and v_res:
         v_names = [video_name] * len(indices)
@@ -2558,14 +2523,7 @@ def api_eval_video(video_name):
         predicted_runs_dict = cross_window_cluster_predictions(
             averaged, v_origins, v_names, v_res,
             video_fps={video_name: fps},
-            spatial_threshold=spatial_th,
-            temporal_threshold_sec=temporal_th_ms / 1000.0,
-            confidence_threshold=conf_th,
-            min_samples=min_samp,
-            mode=config['post_process'].get('mode', 'mean'),
-            direction_threshold_deg=dir_th_deg,
-            bee_size_multiplier=config['post_process'].get('bee_size_multiplier'),
-            **cluster_options(config['post_process']),
+            **cluster_options(used),
         )
         predicted_runs = predicted_runs_dict.get(video_name, [])
     else:

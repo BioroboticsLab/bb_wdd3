@@ -12,7 +12,7 @@ import numpy as np
 from src.utils.video_utils import train_val_split_videos
 from src.utils.dance_eval import (
     average_overlapping_predictions,
-    cross_window_cluster_predictions,
+    cross_window_cluster_predictions, cluster_options,
     deduplicate_gt_dances,
 )
 
@@ -47,13 +47,7 @@ def main():
     predicted_runs = cross_window_cluster_predictions(
         averaged, crop_origins, video_names, original_res,
         video_fps=video_fps,
-        spatial_threshold=pp["spatial_threshold"],
-        temporal_threshold_sec=pp.get("temporal_threshold_ms", 300) / 1000.0,
-        confidence_threshold=pp["confidence_threshold"],
-        min_samples=pp.get("min_samples", 1),
-        mode=pp.get("mode", "mean"),
-        direction_threshold_deg=pp.get("direction_threshold_deg", 30.0),
-        bee_size_multiplier=pp.get("bee_size_multiplier"),
+        **cluster_options({"temporal_boundary": "union", **pp}),
     )
 
     video_res = {}

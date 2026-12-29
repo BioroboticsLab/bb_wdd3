@@ -3,6 +3,7 @@ import torch
 import matplotlib.pyplot as plt
 import os
 from tqdm import tqdm
+from src.utils.dance_eval import frame_size_mm
 
 def compute_pass_rates(test_preds, test_gts, 
                        pos_threshold=20, 
@@ -49,7 +50,7 @@ def compute_pass_rates(test_preds, test_gts,
 
 
 def compute_dance_pass_rates(predicted_runs, gt_dances, video_res,
-                             pos_threshold=0.06,
+                             pos_threshold_mm=10.6,
                              iou_threshold=0.3,
                              angular_threshold=15,
                              show_progress=False):
@@ -60,13 +61,15 @@ def compute_dance_pass_rates(predicted_runs, gt_dances, video_res,
     same joint AND validity check, same cost-minimization among valid
     candidates -- so the angular/spatial/temporal figures are a fair,
     apples-to-apples comparison against window-level's own pass rates.
+    Position threshold in mm on the comb.
     """
-    gt_norm = {}
+    gt_norm, size_mm = {}, {}
     for vname, dances in gt_dances.items():
         res = video_res.get(vname)
         if res is None:
             continue
         orig_h, orig_w = res
+        size_mm[vname] = frame_size_mm(vname, res)
         gt_norm[vname] = [
             {**d, 'position': [d['position'][0] / orig_w, d['position'][1] / orig_h]}
             for d in dances
@@ -91,8 +94,8 @@ def compute_dance_pass_rates(predicted_runs, gt_dances, video_res,
             if gidx in matched_gts[vname]:
                 continue
             n_pairs_considered += 1
-            pos_dist = np.sqrt((pred['position'][0] - gt['position'][0]) ** 2 +
-                                (pred['position'][1] - gt['position'][1]) ** 2)
+            pos_dist = np.hypot((pred['position'][0] - gt['position'][0]) * size_mm[vname][0],
+                                (pred['position'][1] - gt['position'][1]) * size_mm[vname][1])
             gt_s, gt_e = gt['temporal_offsets']
             pr_s, pr_e = pred['temporal_offsets']
             inter = max(0, min(gt_e, pr_e) - max(gt_s, pr_s))
@@ -102,15 +105,15 @@ def compute_dance_pass_rates(predicted_runs, gt_dances, video_res,
             pd_ = np.array(pred['direction']); pd_ = pd_ / (np.linalg.norm(pd_) + 1e-8)
             ang_err = np.degrees(np.arccos(np.clip(np.dot(gd, pd_), -1.0, 1.0)))
 
-            if pos_dist <= pos_threshold:
+            if pos_dist <= pos_threshold_mm:
                 n_spatial_pass += 1
             if tiou >= iou_threshold:
                 n_temporal_pass += 1
             if ang_err <= angular_threshold:
                 n_angular_pass += 1
-            if pos_dist <= pos_threshold and tiou >= iou_threshold and ang_err <= angular_threshold:
+            if pos_dist <= pos_threshold_mm and tiou >= iou_threshold and ang_err <= angular_threshold:
                 n_all_pass += 1
-                cost = pos_dist / pos_threshold + (1 - tiou) + ang_err / angular_threshold
+                cost = pos_dist / pos_threshold_mm + (1 - tiou) + ang_err / angular_threshold
                 if cost < best_cost:
                     best_cost, best_idx = cost, gidx
         if best_idx is not None:
@@ -118,7 +121,7 @@ def compute_dance_pass_rates(predicted_runs, gt_dances, video_res,
 
     n_detected = sum(len(v) for v in matched_gts.values())
 
-    print(f"\n=== Dance-level pass rates (pos<={pos_threshold}, iou>={iou_threshold}, angular<={angular_threshold}°) ===")
+    print(f"\n=== Dance-level pass rates (pos<={pos_threshold_mm} mm, iou>={iou_threshold}, angular<={angular_threshold}°) ===")
     print(f"GT dances: {total_gt} | Predicted runs: {len(all_preds_flat)} | Candidate pairs considered: {n_pairs_considered}")
     if n_pairs_considered > 0:
         print(f"Pass spatial:  {n_spatial_pass} ({100*n_spatial_pass/n_pairs_considered:.1f}%)")

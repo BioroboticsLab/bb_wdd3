@@ -6,8 +6,8 @@ import argparse, os, pickle, sys
 import numpy as np, yaml
 sys.path.insert(0, os.getcwd())
 sys.path.insert(0, 'scripts')
-from src.utils.dance_eval import (average_overlapping_predictions, compute_dance_level_metrics,
-                                  cross_window_cluster_predictions, lab_source)
+from src.utils.dance_eval import (average_overlapping_predictions, compute_dance_level_metrics, labelled_windows,
+                                  cross_window_cluster_predictions, cluster_options, lab_source)
 from val_labels import corrected_truth, drop_ignored_predictions, ignored_runs
 
 ap = argparse.ArgumentParser()
@@ -31,14 +31,14 @@ print(f'{len(videos)} videos with labels, {sum(len(truth[v]) for v in videos)} t
 
 
 def run_view(view, block, top, windows_only=True):
-    pp = config[block]
+    pp = config.get(block) or config['post_process']
     D = dict(preds=[], origins=[], names=[], res=[], starts=[], ends=[])
     for P in P_all:
         src = P['crop'] if view == 'crop' else P['full'][args.long]
         keep = [i for i, n in enumerate(src['names']) if n in truth]
         for k in D:
             D[k] += [src[k][i] for i in keep]
-    mask = [any(s < g['temporal_offsets'][1] and e > g['temporal_offsets'][0] for g in truth[n]) for n, s, e in zip(D['names'], D['starts'], D['ends'])]
+    mask = labelled_windows(D['names'], D['starts'], D['ends'], truth)
     idx = np.flatnonzero(mask) if windows_only else np.arange(len(mask))   # windows_only False = every window of the video
     preds = [D['preds'][i][:top] for i in idx]; origins = [D['origins'][i] for i in idx]
     names = [D['names'][i] for i in idx]; sizes = [D['res'][i] for i in idx]; ranges = [(D['starts'][i], D['ends'][i]) for i in idx]
@@ -46,17 +46,14 @@ def run_view(view, block, top, windows_only=True):
         preds = average_overlapping_predictions(preds, origins, names, window_ranges=ranges, video_fps=video_fps,
                                                 max_temporal_gap_sec=pp.get('max_temporal_gap_sec', 1.0))
     return cross_window_cluster_predictions(
-        preds, origins, names, sizes, video_fps=video_fps, spatial_threshold=pp['spatial_threshold'],
-        temporal_threshold_sec=pp['temporal_threshold_ms'] / 1000.0, confidence_threshold=pp['confidence_threshold'],
-        min_samples=pp['min_samples'], mode=pp['mode'], direction_threshold_deg=pp['direction_threshold_deg'],
-        bee_size_multiplier=pp['bee_size_multiplier'], bee_table=pp.get('bee_table'), temporal_boundary=pp['temporal_boundary'])
+        preds, origins, names, sizes, video_fps=video_fps, **cluster_options(pp))
 
 
 def score(runs, lab='all', cut=0.0):
     vids = [v for v in videos if lab == 'all' or lab_source(v) == lab]
     kept = {v: [q for q in runs.get(v, []) if q['confidence'] >= cut] for v in vids}
     kept, _ = drop_ignored_predictions(kept, ign, {v: video_res[v] for v in vids}, {v: video_fps[v] for v in vids})
-    m = compute_dance_level_metrics(kept, {v: truth[v] for v in vids}, video_res, pos_thresholds=dl['pos_thresholds'],
+    m = compute_dance_level_metrics(kept, {v: truth[v] for v in vids}, video_res, pos_thresholds_mm=dl.get('pos_thresholds_mm'),
                                     iou_threshold_range=tuple(dl['iou_thresholds']), angular_thresholds=dl['angular_thresholds'])
     k = m['coverage']
     return m['comprehensive']['map'], k['recall'], k['precision'], k['total_predicted_runs'], k['total_gt_dances']

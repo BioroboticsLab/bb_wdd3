@@ -24,7 +24,7 @@ from src.utils.dance_eval import (
     compute_crop_origins,
     deduplicate_gt_dances,
     average_overlapping_predictions,
-    cross_window_cluster_predictions,
+    cross_window_cluster_predictions, cluster_options,
 )
 
 SEED = 42
@@ -103,12 +103,7 @@ def main(args):
     predicted_runs = cross_window_cluster_predictions(
         averaged, crop_origins, all_video_names, all_original_res,
         video_fps=video_fps,
-        spatial_threshold=config['post_process']['spatial_threshold'],
-        temporal_threshold_sec=config['post_process'].get('temporal_threshold_ms', 300) / 1000.0,
-        confidence_threshold=config['post_process']['confidence_threshold'],
-        min_samples=config['post_process'].get('min_samples', 1),
-        mode=config['post_process'].get('mode', 'mean'),
-        direction_threshold_deg=config['post_process'].get('direction_threshold_deg', 30.0),
+        **cluster_options({'temporal_boundary': 'union', **config['post_process']}),
     )
 
     # Single representative threshold combo (middle of the dance-level defaults)

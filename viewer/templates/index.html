@@ -200,10 +200,10 @@
               </div>
               <div class="cluster-slider-group">
                 <label class="cluster-slider-label">
-                  Temporal ε <span class="cluster-slider-val" id="cl-temporal-val">300</span> ms
+                  <span id="cl-temporal-name">Temporal ε</span> <span class="cluster-slider-val" id="cl-temporal-val">300</span> ms
                 </label>
                 <input type="range" class="cluster-slider" id="cl-temporal"
-                       min="50" max="5000" step="1" value="300">
+                       min="0" max="5000" step="1" value="300">
               </div>
               <div class="cluster-slider-group">
                 <label class="cluster-slider-label">
@@ -229,12 +229,12 @@
                 <span style="font-size:9px;color:var(--text-muted);margin-top:1px;">0 = disabled · angular separation for clustering</span>
               </div>
               <div class="cluster-slider-group">
-                <label class="cluster-slider-label" title="Use a per-lab bee-length-relative spatial threshold (N x measured bee size) instead of the fixed Spatial ε above">
-                  <input type="checkbox" id="cl-bee-aware"> Bee-size aware
+                <label class="cluster-slider-label" title="Merge radius in mm on the comb, with the scale measured in each recording, instead of the fixed Spatial ε above">
+                  <input type="checkbox" id="cl-bee-aware"> Radius in mm
                 </label>
                 <input type="range" class="cluster-slider" id="cl-bee-n"
-                       min="0.1" max="20" step="0.01" value="0.5" disabled>
-                <span style="font-size:9px;color:var(--text-muted);margin-top:1px;">N = <span class="cluster-slider-val" id="cl-bee-n-val">0.5</span> bee-lengths apart still counts as the same dance</span>
+                       min="1" max="200" step="0.1" value="5.3" disabled>
+                <span style="font-size:9px;color:var(--text-muted);margin-top:1px;"><span class="cluster-slider-val" id="cl-bee-n-val">5.3</span> mm apart on the comb still counts as the same dance</span>
               </div>
               <div class="cluster-action-row">
                 <button class="cluster-apply-btn" id="cl-apply" title="Re-run clustering with current parameters">🔄 Apply</button>
@@ -305,7 +305,7 @@ const state = {
   predictions: null,      // { raw: [...], averaged: [...] }
   predictionsLoading: false,
   clusterData: null,      // { raw, consolidated, n_clusters, n_noise, params }
-  clusterParams: { spatial_threshold: 30, temporal_threshold_ms: 300, confidence_threshold: 0.0, min_samples: 1, direction_threshold_deg: 30, mode: 'median', bee_size_multiplier: null },
+  clusterParams: { spatial_threshold: 30, temporal_threshold_ms: 300, confidence_threshold: 0.0, min_samples: 1, direction_threshold_deg: 30, mode: 'median', cluster_radius_mm: null },
   checkpointInfo: null,
   showModelView: false,
   showPipeline: false,
@@ -3150,7 +3150,7 @@ function updateClusterStats() {
   statsEl.innerHTML = `
     <span class="stat-highlight">${totalRaw}</span> raw detections →
     <span class="stat-highlight">${d.n_clusters}</span> clusters${d.n_noise > 0 ? ` · <span style="color:#ef4444;">${d.n_noise} noise</span>` : ''}
-    ${d.params ? `<br><span class="stat-muted">ε=${d.params.spatial_threshold} ref-px · t=${d.params.temporal_threshold_ms}ms · min_samples=${d.params.min_samples || 1}${d.params.bee_size_multiplier != null ? ` · bee-size N=${d.params.bee_size_multiplier}` : ''}</span>` : ''}
+    ${d.params ? `<br><span class="stat-muted">ε=${d.params.spatial_threshold} ref-px · ${d.params.max_pause_ms != null ? `pause=${d.params.max_pause_ms}` : `t=${d.params.temporal_threshold_ms}`}ms · min_samples=${d.params.min_samples || 1}${d.params.cluster_radius_mm != null ? ` · radius ${d.params.cluster_radius_mm} mm` : ''}</span>` : ''}
   `;
   statsEl.style.display = 'block';
 }
@@ -3329,12 +3329,12 @@ $('#cl-apply').addEventListener('click', async () => {
 
   state.clusterParams = {
     spatial_threshold: parseFloat($('#cl-spatial').value),
-    temporal_threshold_ms: parseFloat($('#cl-temporal').value),
+    [timeKey]: parseFloat($('#cl-temporal').value),
     confidence_threshold: parseFloat($('#cl-conf').value),
     min_samples: parseInt($('#cl-minsamp').value),
     direction_threshold_deg: parseFloat($('#cl-dirthresh').value),
     mode: state.clusterParams.mode,
-    bee_size_multiplier: $('#cl-bee-aware').checked ? parseFloat($('#cl-bee-n').value) : null,
+    cluster_radius_mm: $('#cl-bee-aware').checked ? parseFloat($('#cl-bee-n').value) : null,
   };
 
   await fetchClusterData(state.clusterParams);
@@ -3358,15 +3358,23 @@ $('#cl-apply').addEventListener('click', async () => {
 // Reset button
 $('#cl-reset').addEventListener('click', () => {
   $('#cl-spatial').value = 30; $('#cl-spatial-val').textContent = '30';
+  setTimeKey({});
   $('#cl-temporal').value = 300; $('#cl-temporal-val').textContent = '300';
   $('#cl-conf').value = 0; $('#cl-conf-val').textContent = '0.00';
   $('#cl-minsamp').value = 1; $('#cl-minsamp-val').textContent = '1';
   $('#cl-dirthresh').value = 30; $('#cl-dirthresh-val').textContent = '30';
   $('#cl-bee-aware').checked = false;
-  $('#cl-bee-n').value = 0.5; $('#cl-bee-n-val').textContent = '0.5'; $('#cl-bee-n').disabled = true;
-  state.clusterParams = { spatial_threshold: 30, temporal_threshold_ms: 300, confidence_threshold: 0.0, min_samples: 1, direction_threshold_deg: 30, mode: 'median', bee_size_multiplier: null };
+  $('#cl-bee-n').value = 5.3; $('#cl-bee-n-val').textContent = '5.3'; $('#cl-bee-n').disabled = true;
+  state.clusterParams = { spatial_threshold: 30, temporal_threshold_ms: 300, confidence_threshold: 0.0, min_samples: 1, direction_threshold_deg: 30, mode: 'median', cluster_radius_mm: null };
 });
 
+
+// The time slider sets the limit that the config uses: max_pause_ms or temporal_threshold_ms
+let timeKey = 'temporal_threshold_ms';
+function setTimeKey(pc) {
+  timeKey = pc.max_pause_ms != null ? 'max_pause_ms' : 'temporal_threshold_ms';
+  $('#cl-temporal-name').textContent = pc.max_pause_ms != null ? 'Max pause' : 'Temporal ε';
+}
 
 // Cluster sliders from the config block of the current prediction source
 function syncClusterParams() {
@@ -3375,9 +3383,10 @@ function syncClusterParams() {
     $('#cl-spatial').value = pc.spatial_threshold;
     $('#cl-spatial-val').textContent = pc.spatial_threshold;
   }
-  if (pc.temporal_threshold_ms != null) {
-    $('#cl-temporal').value = pc.temporal_threshold_ms;
-    $('#cl-temporal-val').textContent = pc.temporal_threshold_ms;
+  setTimeKey(pc);
+  if (pc[timeKey] != null) {
+    $('#cl-temporal').value = pc[timeKey];
+    $('#cl-temporal-val').textContent = pc[timeKey];
   } else if (pc.temporal_threshold != null) {
     // Legacy: convert frames (at ~30fps) to ms
     const ms = Math.round(pc.temporal_threshold / 30.0 * 1000);
@@ -3396,20 +3405,20 @@ function syncClusterParams() {
     $('#cl-dirthresh').value = pc.direction_threshold_deg;
     $('#cl-dirthresh-val').textContent = pc.direction_threshold_deg;
   }
-  if (pc.bee_size_multiplier != null) {
+  if (pc.cluster_radius_mm != null) {
     $('#cl-bee-aware').checked = true;
     $('#cl-bee-n').disabled = false;
-    $('#cl-bee-n').value = pc.bee_size_multiplier;
-    $('#cl-bee-n-val').textContent = pc.bee_size_multiplier;
+    $('#cl-bee-n').value = pc.cluster_radius_mm;
+    $('#cl-bee-n-val').textContent = pc.cluster_radius_mm;
   }
   state.clusterParams = {
     spatial_threshold: parseFloat($('#cl-spatial').value),
-    temporal_threshold_ms: parseFloat($('#cl-temporal').value),
+    [timeKey]: parseFloat($('#cl-temporal').value),
     confidence_threshold: parseFloat($('#cl-conf').value),
     min_samples: parseInt($('#cl-minsamp').value),
     direction_threshold_deg: parseFloat($('#cl-dirthresh').value),
     mode: pc.mode || 'median',
-    bee_size_multiplier: $('#cl-bee-aware').checked ? parseFloat($('#cl-bee-n').value) : null,
+    cluster_radius_mm: $('#cl-bee-aware').checked ? parseFloat($('#cl-bee-n').value) : null,
   };
 }
 

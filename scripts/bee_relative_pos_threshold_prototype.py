@@ -1,7 +1,7 @@
 """
 prototyping: bee-length-relative pos_thresholds instead of one fixed
-normalized fraction for every video. same idea as bee_size_multiplier --
-one shared N, applied on top of each lab's own measured BEE_LENGTH_FRACTION,
+normalized fraction for every video. same idea as cluster_radius_mm --
+one shared N, applied on top of the bee length measured in each recording,
 so the threshold means "N bee-lengths away" consistently across labs
 instead of a fixed distance that's tight for one lab and loose for another.
 
@@ -16,7 +16,7 @@ import numpy as np
 from src.utils.video_utils import train_val_split_videos
 from src.utils.dance_eval import (
     deduplicate_gt_dances, average_overlapping_predictions,
-    cross_window_cluster_predictions, BEE_LENGTH_FRACTION, lab_source,
+    cross_window_cluster_predictions, cluster_options, CELL_MM, px_per_mm, lab_source,
 )
 
 CACHE_PATH = "viewer/.eval_cache.pkl"
@@ -26,25 +26,16 @@ FALLBACK_FRACTION = 0.046  # rough weighted-avg bee length across labs, used whe
 
 # step 1: the core threshold-per-pair helper
 def bee_relative_pos_threshold(n, vname, fallback=FALLBACK_FRACTION):
-    lab = lab_source(vname)
-    if lab in BEE_LENGTH_FRACTION:
-        return n * BEE_LENGTH_FRACTION[lab]
-    return n * fallback
+    scale = px_per_mm(vname, 1)  # frame widths per mm
+    return n * (2 * CELL_MM * scale if scale else fallback)
 
 
 def test_step_1():
-    # berlin video (0-prefix), known bee length 0.0224
-    assert abs(bee_relative_pos_threshold(1.0, '033_576_440.mp4') - 0.0224) < 1e-9
-    # nieh video (T-prefix), known bee length 0.0775
-    assert abs(bee_relative_pos_threshold(0.5, 'T1-D1-B8-V4-C_960_540.mp4') - 0.0775 * 0.5) < 1e-9
-    # sharoni video (C-prefix), known bee length 0.033
-    assert abs(bee_relative_pos_threshold(2.0, 'C_some_video.mp4') - 0.033 * 2.0) < 1e-9
+    # nieh recording with 48 px per cell at 960 px width: 1 bee length = 0.1 of the width
+    assert abs(bee_relative_pos_threshold(0.5, 'T1-D1-B5-V1-C_960_540.mp4') - 0.05) < 0.003
     # unrecognized lab -> fallback
     assert abs(bee_relative_pos_threshold(1.0, 'weird_video_name.mp4') - FALLBACK_FRACTION) < 1e-9
-    print("step 1 ok:", bee_relative_pos_threshold(1.0, '033_576_440.mp4'),
-          bee_relative_pos_threshold(0.5, 'T1-D1-B8-V4-C_960_540.mp4'),
-          bee_relative_pos_threshold(2.0, 'C_some_video.mp4'),
-          bee_relative_pos_threshold(1.0, 'weird_video_name.mp4'))
+    print("step 1 ok")
 
 
 # step 2: real data. match with bee-relative thresholds vs. an equivalent
@@ -72,13 +63,7 @@ def step_2_real_data():
     averaged = average_overlapping_predictions(preds, crop_origins, video_names)
     predicted_runs = cross_window_cluster_predictions(
         averaged, crop_origins, video_names, original_res, video_fps=video_fps,
-        spatial_threshold=pp["spatial_threshold"],
-        temporal_threshold_sec=pp.get("temporal_threshold_ms", 300) / 1000.0,
-        confidence_threshold=pp["confidence_threshold"],
-        min_samples=pp.get("min_samples", 1), mode=pp.get("mode", "mean"),
-        direction_threshold_deg=pp.get("direction_threshold_deg", 30.0),
-        bee_size_multiplier=pp.get("bee_size_multiplier"),
-        temporal_boundary="mean",
+        **{**cluster_options(pp), "temporal_boundary": "mean"},
     )
 
     video_res = {vn: res for vn, res in zip(video_names, original_res)}

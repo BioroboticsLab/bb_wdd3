@@ -33,7 +33,7 @@ from src.utils.dance_eval import (
     compute_crop_origins,
     deduplicate_gt_dances,
     average_overlapping_predictions,
-    cross_window_cluster_predictions,
+    cross_window_cluster_predictions, cluster_options, POS_LIMITS_MM,
     compute_dance_level_metrics,
     lab_source,
 )
@@ -321,21 +321,12 @@ def main(args):
             predicted_runs = cross_window_cluster_predictions(
                 averaged_preds, crop_origins, test_all_video_names, test_all_original_res,
                 video_fps=video_fps,
-                spatial_threshold=config['post_process']['spatial_threshold'],
-                temporal_threshold_sec=config['post_process'].get('temporal_threshold_ms', 300) / 1000.0,
-                confidence_threshold=config['post_process']['confidence_threshold'],
-                min_samples=config['post_process'].get('min_samples', 1),
-                mode=config['post_process'].get('mode', 'mean'),
-                direction_threshold_deg=config['post_process'].get('direction_threshold_deg', 30.0),
-                bee_size_multiplier=config['post_process'].get('bee_size_multiplier'),  # None = unchanged default behavior
-                bee_table=config['post_process'].get('bee_table'),
-                merge_fragments=config['post_process'].get('merge_fragments'),
-                temporal_boundary=args.temporal_boundary,
+                **{**cluster_options(config['post_process']), 'temporal_boundary': args.temporal_boundary},
             )
 
             dance_metrics = compute_dance_level_metrics(
                 predicted_runs, gt_dances, video_res,
-                pos_thresholds=dl_cfg['pos_thresholds'],
+                pos_thresholds_mm=dl_cfg.get('pos_thresholds_mm'),
                 iou_threshold_range=tuple(dl_cfg['iou_thresholds']),
                 angular_thresholds=dl_cfg['angular_thresholds'],
                 max_dets=args.dance_max_dets,
@@ -352,7 +343,7 @@ def main(args):
             print(f"  Mean F1:          {dance_metrics['comprehensive']['mean_f1']:.4f}")
             print(f"  Detected/Total:   {dance_metrics['coverage']['detected_dances']}/{dance_metrics['coverage']['total_gt_dances']} "
                   f"(recall={dance_metrics['coverage']['recall']:.4f}, precision={dance_metrics['coverage']['precision']:.4f})")
-            print(f"  Spatial error:    mean={dance_metrics['spatial']['mean_error']:.4f}  median={dance_metrics['spatial']['median_error']:.4f}")
+            print(f"  Spatial error:    mean={dance_metrics['spatial']['mean_error']:.1f} mm  median={dance_metrics['spatial']['median_error']:.1f} mm")
             print(f"  Temporal IoU:     mean={dance_metrics['temporal']['mean_iou']:.4f}  median={dance_metrics['temporal']['median_iou']:.4f}")
             print(f"  Start/End error:  start={dance_metrics['temporal']['mean_start_error']:.1f}f  end={dance_metrics['temporal']['mean_end_error']:.1f}f "
                   f"(bias: start={dance_metrics['temporal']['me_start']:+.1f}f  end={dance_metrics['temporal']['me_end']:+.1f}f, <0=too early >0=too late)")
@@ -361,7 +352,7 @@ def main(args):
 
             compute_dance_pass_rates(
                 predicted_runs, gt_dances, video_res,
-                pos_threshold=dl_cfg['pos_thresholds'][0],
+                pos_threshold_mm=(dl_cfg.get('pos_thresholds_mm') or POS_LIMITS_MM)[0],
                 iou_threshold=dl_cfg['iou_thresholds'][0],
                 angular_threshold=dl_cfg['angular_thresholds'][0],
                 show_progress=True,

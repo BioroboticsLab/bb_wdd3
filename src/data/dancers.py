@@ -2,11 +2,11 @@
   * drop badly annotated runs listed in a csv (recording, waggle_run_id, ...)
   * find every OTHER annotated run that is dancing during a window, so it is not marked as empty
 """
-import re
 
 import numpy as np
 import pandas as pd
 
+from src.utils.dance_eval import px_per_mm
 from src.utils.video_utils import get_base_video_stem
 
 
@@ -106,19 +106,8 @@ def add_other_dancers(target, others, x_min, y_min, matrix, width, height, start
     return added
 
 
-def bee_size_group(video_name, lab):
-    """Key for the bee length table. Nieh was filmed at two scales: setups T9 to T14 show much smaller bees."""
-    setup = re.match(r'T(\d+)-', video_name)
-    if lab == 'nieh' and setup and int(setup.group(1)) >= 9:
-        return 'nieh_t9_t14'
-    return lab
-
-
-def fade_radius_cells(lab, original_width, scale, cell_px, bee_fraction, radius_bees=0.5, min_cells=1.0, max_cells=3.0):
-    """Fading radius in grid cells for one sample: radius_bees bee lengths at this video copy's resolution
-    (crops are cut without resizing), times the augmentation zoom, kept between min_cells and max_cells.
-    0 (no fading) for a lab without a bee length."""
-    if lab not in bee_fraction:
-        return 0.0
-    radius = radius_bees * bee_fraction[lab] * original_width * scale / cell_px
+def fade_radius_cells(video_name, original_width, scale, cell_px, radius_mm=5.3, min_cells=1.0, max_cells=3.0):
+    """Fading radius in grid cells for one sample: radius_mm on the comb at this video copy's resolution
+    (crops are cut without resizing), times the augmentation zoom, kept between min_cells and max_cells."""
+    radius = radius_mm * px_per_mm(video_name, original_width) * scale / cell_px
     return float(min(max(radius, min_cells), max_cells))

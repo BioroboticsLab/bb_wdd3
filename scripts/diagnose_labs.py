@@ -15,8 +15,8 @@ import yaml
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from src.data.dataframes import prepare_dataframes
-from src.utils.dance_eval import (BEE_LENGTH_FRACTION, average_overlapping_predictions,
-                                  cross_window_cluster_predictions, deduplicate_gt_dances, lab_source)
+from src.utils.dance_eval import (CELL_MM, px_per_mm, average_overlapping_predictions,
+                                  cross_window_cluster_predictions, cluster_options, deduplicate_gt_dances, lab_source)
 
 
 def angle_deg(a, b):
@@ -59,7 +59,7 @@ def main():
         # does one run id really mean one dance?
         g = t.groupby(["video_name", "waggle_run_id"]).agg(x0=("x1", "min"), x9=("x1", "max"), y0=("y1", "min"), y9=("y1", "max"),
                                                             s0=("waggle_start", "min"), s9=("waggle_start", "max")).reset_index()
-        bee_px = BEE_LENGTH_FRACTION[lab] * g.video_name.map(lambda v: res[v][1])
+        bee_px = g.video_name.map(lambda v: 2 * CELL_MM * px_per_mm(v, res[v][1]))
         spread = np.hypot(g.x9 - g.x0, g.y9 - g.y0) / bee_px
         print(f"FACT {lab:8s} | run ids whose rows differ by > 1 bee length: {(spread > 1).mean():.1%} | with different start frames: {(g.s0 != g.s9).mean():.1%}")
 
@@ -71,7 +71,7 @@ def main():
         row = {"lab": lab, "found": top is not None and top["confidence"] >= thr,
                "n_over": sum(p["confidence"] >= thr for p in preds)}
         if row["found"]:
-            bee_px = BEE_LENGTH_FRACTION[lab] * res[r.video_name][1]
+            bee_px = 2 * CELL_MM * px_per_mm(r.video_name, res[r.video_name][1])
             row["pos"] = np.hypot(top["position"][0] - (r.x1 - x0), top["position"][1] - (r.y1 - y0)) / bee_px
             row["ang"] = angle_deg(top["direction"], (r.direction_x, r.direction_y))
             row["tiou"] = iou_1d(top["temporal_offsets"], (r.waggle_start_in_window, r.waggle_end_in_window))
@@ -91,10 +91,7 @@ def main():
     for boundary in ("mean", "union"):
         runs = cross_window_cluster_predictions(
             averaged, s["origins"], s["names"], s["res"], video_fps=s["video_fps"],
-            spatial_threshold=pp["spatial_threshold"], temporal_threshold_sec=pp["temporal_threshold_ms"] / 1000.0,
-            confidence_threshold=thr, min_samples=pp["min_samples"], mode=pp["mode"],
-            direction_threshold_deg=pp["direction_threshold_deg"], bee_size_multiplier=pp["bee_size_multiplier"],
-            temporal_boundary=boundary)
+            **{**cluster_options(pp), "confidence_threshold": thr, "temporal_boundary": boundary})
         print(f"\nDANCE {boundary}: share of true runs with a predicted run that meets ... (1 bee length, IoU 0.3, 30 deg)")
         for lab in labs:
             n = pos = pos_t = all3 = n_pred = lonely = 0
@@ -102,7 +99,7 @@ def main():
                 if lab_of[v] != lab:
                     continue
                 h, wd = res[v]
-                bee_px = BEE_LENGTH_FRACTION[lab] * wd
+                bee_px = 2 * CELL_MM * px_per_mm(v, wd)
                 ps = runs.get(v, [])
                 n += len(ds)
                 n_pred += len(ps)

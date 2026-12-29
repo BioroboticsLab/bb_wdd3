@@ -31,7 +31,7 @@ from src.utils.dance_eval import (
     compute_crop_origins,
     deduplicate_gt_dances,
     average_overlapping_predictions,
-    cross_window_cluster_predictions,
+    cross_window_cluster_predictions, cluster_options, require_scale,
     compute_dance_level_metrics,
 )
 import cv2
@@ -86,6 +86,8 @@ def main(args):
     n_unique_videos = data['video_name'].nunique()
     print(f"Using: {len(train_df)} train / {len(test_df)} test samples (from {full_data_size} total).")
     print(f"Train videos: {len(train_videos)} | Test videos: {n_unique_videos - len(train_videos)}")
+    if config['eval'].get('dance_level', {}).get('enabled', True):  # stop now, not at the first evaluation
+        require_scale(test_df['video_name'].unique())
 
     transforms = T.Compose([
         T.ToPILImage(),
@@ -391,18 +393,11 @@ def main(args):
                 predicted_runs = cross_window_cluster_predictions(
                     averaged_preds, crop_origins, test_all_video_names, test_all_original_res,
                     video_fps=video_fps,
-                    spatial_threshold=config['post_process']['spatial_threshold'],
-                    temporal_threshold_sec=config['post_process'].get('temporal_threshold_ms', 300) / 1000.0,
-                    confidence_threshold=config['post_process']['confidence_threshold'],
-                    min_samples=config['post_process'].get('min_samples', 1),
-                    mode=config['post_process'].get('mode', 'mean'),
-                    direction_threshold_deg=config['post_process'].get('direction_threshold_deg', 30.0),
-                    bee_size_multiplier=config['post_process'].get('bee_size_multiplier'),
-                    temporal_boundary=config['post_process'].get('temporal_boundary', 'mean'),
+                    **cluster_options(config['post_process']),
                 )
                 dance_metrics = compute_dance_level_metrics(
                     predicted_runs, gt_dances, video_res,
-                    pos_thresholds=dl_cfg['pos_thresholds'],
+                    pos_thresholds_mm=dl_cfg.get('pos_thresholds_mm'),
                     iou_threshold_range=tuple(dl_cfg['iou_thresholds']),
                     angular_thresholds=dl_cfg['angular_thresholds'],
                 )

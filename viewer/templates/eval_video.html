@@ -377,8 +377,8 @@ kbd {
         <input type="range" id="rc-spatial" min="5" max="200" step="1" value="30">
       </div>
       <div class="rc-group">
-        <label>Temporal threshold (ms) <span class="rc-val" id="rc-temporal-val">300</span></label>
-        <input type="range" id="rc-temporal" min="50" max="5000" step="50" value="300">
+        <label><span id="rc-temporal-name">Temporal threshold (ms)</span> <span class="rc-val" id="rc-temporal-val">300</span></label>
+        <input type="range" id="rc-temporal" min="0" max="5000" step="1" value="300">
       </div>
       <div class="rc-group">
         <label>Confidence threshold <span class="rc-val" id="rc-conf-val">0.00</span></label>
@@ -1088,6 +1088,22 @@ window.addEventListener('resize', () => {
   });
 });
 
+// Start with the values of the config. The time slider sets the limit that the config uses: max_pause_ms or temporal_threshold_ms
+let timeKey = 'temporal_threshold_ms';
+fetch('/api/config/post_process').then(r => r.json()).then(({ post_process: pc }) => {
+  if (!pc) return;
+  if (pc.max_pause_ms != null) {
+    timeKey = 'max_pause_ms';
+    $('rc-temporal-name').textContent = 'Max pause (ms)';
+  }
+  for (const [id, key] of [['rc-spatial', 'spatial_threshold'], ['rc-temporal', timeKey], ['rc-conf', 'confidence_threshold'],
+                           ['rc-minsamp', 'min_samples'], ['rc-dirthresh', 'direction_threshold_deg']]) {
+    if (pc[key] == null) continue;
+    $(id).value = pc[key];
+    $(`${id}-val`).textContent = pc[key];
+  }
+});
+
 async function doRecluster() {
   const btn = $('btn-recluster');
   const status = $('rc-status');
@@ -1097,7 +1113,7 @@ async function doRecluster() {
 
   const params = new URLSearchParams({
     spatial_threshold: $('rc-spatial').value,
-    temporal_threshold_ms: $('rc-temporal').value,
+    [timeKey]: $('rc-temporal').value,
     confidence_threshold: $('rc-conf').value,
     min_samples: $('rc-minsamp').value,
     direction_threshold_deg: $('rc-dirthresh').value,

@@ -25,7 +25,7 @@ from src.data.dataframes import build_transforms, prepare_dataframes
 from src.data.dataset import TemporalWaggleCollator, VideoYoloDataset
 from src.models.model_temporal_cls import model_class
 from src.utils.dance_eval import (average_overlapping_predictions, compute_crop_origins,
-                                  compute_dance_level_metrics, cross_window_cluster_predictions,
+                                  compute_dance_level_metrics, cross_window_cluster_predictions, cluster_options,
                                   deduplicate_gt_dances, lab_source)
 from src.utils.eval_utils import get_preds_gt, yolo_to_img_space
 from src.utils.eval_utils_fast import yolo_to_img_space_vectorized
@@ -160,11 +160,8 @@ def main():
                                     ):
             runs = cross_window_cluster_predictions(
                 averaged, origins, names, res, video_fps=video_fps,
-                spatial_threshold=pp["spatial_threshold"], temporal_threshold_sec=ms / 1000.0,
-                confidence_threshold=pp["confidence_threshold"], min_samples=pp.get("min_samples", 1),
-                mode=pp.get("mode", "mean"), direction_threshold_deg=pp.get("direction_threshold_deg", 30.0),
-                bee_size_multiplier=pp.get("bee_size_multiplier"), bee_table=pp.get("bee_table"), temporal_boundary=boundary)
-            m = compute_dance_level_metrics(runs, gt, video_res, pos_thresholds=dl["pos_thresholds"],
+                **{**cluster_options(pp), "temporal_threshold_sec": ms / 1000.0, "temporal_boundary": boundary})
+            m = compute_dance_level_metrics(runs, gt, video_res, pos_thresholds_mm=dl.get("pos_thresholds_mm"),
                                             iou_threshold_range=tuple(dl["iou_thresholds"]),
                                             angular_thresholds=dl["angular_thresholds"])
             c = m["coverage"]
@@ -176,7 +173,7 @@ def main():
             for lab in sorted({lab_source(v) for v in gt}):          # the same metric, one lab at a time
                 one = compute_dance_level_metrics({v: r for v, r in runs.items() if lab_source(v) == lab},
                                                   {v: d for v, d in gt.items() if lab_source(v) == lab}, video_res,
-                                                  pos_thresholds=dl["pos_thresholds"],
+                                                  pos_thresholds_mm=dl.get("pos_thresholds_mm"),
                                                   iou_threshold_range=tuple(dl["iou_thresholds"]),
                                                   angular_thresholds=dl["angular_thresholds"])
                 c = one["coverage"]

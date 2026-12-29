@@ -31,7 +31,7 @@ from src.utils.dance_eval import (
     compute_crop_origins,
     deduplicate_gt_dances,
     average_overlapping_predictions,
-    cross_window_cluster_predictions,
+    cross_window_cluster_predictions, cluster_options, radius_mm,
     compute_dance_level_metrics,
 )
 
@@ -49,7 +49,7 @@ def get_args():
     parser.add_argument("--n_trials", type=int, default=100)
     parser.add_argument("--metric", type=str, default="map", choices=["map", "f1", "recall", "precision"])
     parser.add_argument("--bee_size_aware", action="store_true",
-                         help="Search bee_size_multiplier instead of a fixed spatial_threshold.")
+                         help="Search cluster_radius_mm instead of a fixed spatial_threshold.")
     parser.add_argument("--max_videos", type=int, default=None,
                          help="Only use this many val videos, for quickly testing the script works.")
     parser.add_argument("--profile", action="store_true",
@@ -169,39 +169,26 @@ def main():
     # use the same thresholds as training logs for dance_map, so this number
     # is actually comparable to what we have been tracking so far
     dl_cfg = config['eval']['dance_level']
-    pos_thresholds = dl_cfg['pos_thresholds']
+    pos_thresholds_mm = dl_cfg.get('pos_thresholds_mm')
     iou_threshold_range = tuple(dl_cfg['iou_thresholds'])
     angular_thresholds = dl_cfg['angular_thresholds']
 
-    def score(spatial, temporal_ms, conf, min_samp, dir_deg, bee_n, mode):
+    pp_cfg = {'temporal_boundary': 'union', **config['post_process'], 'cluster_radius_mm': radius_mm(config['post_process'])}
+    time_key = 'max_pause_ms' if pp_cfg.get('max_pause_ms') is not None else 'temporal_threshold_ms'  # the time limit that the config uses
+
+    def score(pp):
         predicted_runs = cross_window_cluster_predictions(
             averaged_preds, crop_origins, test_all_video_names, test_all_original_res,
-            video_fps=video_fps,
-            spatial_threshold=spatial,
-            temporal_threshold_sec=temporal_ms / 1000.0,
-            confidence_threshold=conf,
-            min_samples=min_samp,
-            mode=mode,
-            direction_threshold_deg=dir_deg,
-            bee_size_multiplier=bee_n,
+            video_fps=video_fps, **cluster_options(pp),
         )
         return compute_dance_level_metrics(
             predicted_runs, gt_dances, video_res,
-            pos_thresholds=pos_thresholds,
+            pos_thresholds_mm=pos_thresholds_mm,
             iou_threshold_range=iou_threshold_range,
             angular_thresholds=angular_thresholds,
         )
 
-    pp_cfg = config['post_process']
-    baseline_metrics = score(
-        pp_cfg['spatial_threshold'],
-        pp_cfg.get('temporal_threshold_ms', 300),
-        pp_cfg['confidence_threshold'],
-        pp_cfg.get('min_samples', 1),
-        pp_cfg.get('direction_threshold_deg', 30.0),
-        pp_cfg.get('bee_size_multiplier'),
-        pp_cfg.get('mode', 'mean'),
-    )
+    baseline_metrics = score(pp_cfg)
     print(f"\nBaseline (current config values) dance mAP: {baseline_metrics['comprehensive']['map']:.4f}  "
           f"recall={baseline_metrics['coverage']['recall']:.4f}  "
           f"precision={baseline_metrics['coverage']['precision']:.4f}")
@@ -213,15 +200,7 @@ def main():
         print("\n--- profiling a single trial (one score() call) ---")
         profiler = cProfile.Profile()
         profiler.enable()
-        score(
-            pp_cfg['spatial_threshold'],
-            pp_cfg.get('temporal_threshold_ms', 300),
-            pp_cfg['confidence_threshold'],
-            pp_cfg.get('min_samples', 1),
-            pp_cfg.get('direction_threshold_deg', 30.0),
-            pp_cfg.get('bee_size_multiplier'),
-            pp_cfg.get('mode', 'mean'),
-        )
+        score(pp_cfg)
         profiler.disable()
         stats = pstats.Stats(profiler).sort_stats('cumulative')
         stats.print_stats(25)
@@ -231,15 +210,18 @@ def main():
     optuna.logging.set_verbosity(optuna.logging.WARNING)
 
     def objective(trial):
-        spatial = trial.suggest_float('spatial_threshold', 5, 200)
-        temporal_ms = trial.suggest_float('temporal_threshold_ms', 50, 5000, log=True)
-        conf = trial.suggest_float('confidence_threshold', 0.0, 0.5)
-        min_samp = trial.suggest_int('min_samples', 1, 5)
-        dir_deg = trial.suggest_float('direction_threshold_deg', 0, 90, step=5)
-        bee_n = trial.suggest_float('bee_size_multiplier', 0.5, 20.0) if args.bee_size_aware else None
-        mode = trial.suggest_categorical('mode', ['mean', 'median'])
-
-        dance_metrics = score(spatial, temporal_ms, conf, min_samp, dir_deg, bee_n, mode)
+        dance_metrics = score({
+            **pp_cfg,
+            'spatial_threshold': trial.suggest_float('spatial_threshold', 5, 200),
+            time_key: (trial.suggest_float(time_key, 0, 200) if time_key == 'max_pause_ms'
+                       else trial.suggest_float(time_key, 50, 5000, log=True)),
+            'confidence_threshold': trial.suggest_float('confidence_threshold', 0.0, 0.5),
+            'min_samples': trial.suggest_int('min_samples', 1, 5),
+            'direction_threshold_deg': trial.suggest_float('direction_threshold_deg', 0, 90, step=5),
+            'cluster_radius_mm': trial.suggest_float('cluster_radius_mm', 5.0, 200.0) if args.bee_size_aware else None,
+            'bee_size_multiplier': None,
+            'mode': trial.suggest_categorical('mode', ['mean', 'median']),
+        })
         cov = dance_metrics['coverage']
         comp = dance_metrics['comprehensive']
         if args.metric == 'f1':

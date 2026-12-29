@@ -37,8 +37,8 @@ video ──► 16-frame windows, 224×224 crops
 Windows overlap, so the same waggle run is usually seen several times. Two post-processing stages
 turn per-window detections into dance-level predictions: `average_overlapping_predictions` merges
 detections of the same run seen in different windows, then `cross_window_cluster_predictions`
-clusters what remains — in normalised coordinates and seconds, so the result is invariant to
-resolution and frame rate. Both live in [`src/utils/dance_eval.py`](src/utils/dance_eval.py).
+clusters what remains — in millimetres on the comb and seconds, so the result is invariant to
+camera distance, resolution and frame rate. Both live in [`src/utils/dance_eval.py`](src/utils/dance_eval.py).
 
 The three prediction heads can run as plain 3D convolutions, as per-head temporal transformers, or
 with the temporal head cross-attending to the spatial head's features — the last being the current
@@ -179,8 +179,7 @@ frame and see which one lands on a bee.
 
 **Lab prefix.** The pipeline (and training code -- `lab_source()` /
 `get_video_category()` in `src/utils/dance_eval.py` /
-`src/utils/video_utils.py`) identifies which lab a video came from, and
-therefore which bee-size calibration (`BEE_LENGTH_FRACTION`) to use, purely
+`src/utils/video_utils.py`) identifies which lab a video came from purely
 from its filename prefix: `0` = Berlin, `T` = Nieh/San Diego, `C` =
 Sharoni/Jerusalem. `DEST_PREFIX` prepends this to every video/annotation
 name the pipeline produces -- set it to the prefix matching whichever lab
@@ -350,13 +349,14 @@ post-processing. This is the fastest way to see what a checkpoint is actually do
 Full documentation, including remote access and keyboard shortcuts, in
 [viewer/README.md](viewer/README.md).
 
-## Bee-size calibration
+## Scale of the recordings
 
-Dance-level clustering can express its radius in bee lengths rather than pixels, which makes one
-tuned value transfer across recording setups with different camera distances. The per-lab bee
-length comes from measuring comb cells — a physical constant of roughly known size — in
-[`src/data/combcell_annotator/`](src/data/combcell_annotator/). Its output feeds
-`BEE_LENGTH_FRACTION` in `src/utils/dance_eval.py`.
+All distances (clustering radius, position limits of the dance-level score, fading radius of the
+training targets) are in millimetres on the comb, so one value works for every camera distance. The
+scale of each recording comes from its comb cells (5.3 mm centre to centre), measured by
+[`src/data/combcell_annotator/measure_cells.py`](src/data/combcell_annotator/) and stored in
+`output/cell_px.csv` there. **Measure new recordings before training or scoring on them**; both stop
+with a message when the scale of a video is unknown.
 
 ## Tests
 

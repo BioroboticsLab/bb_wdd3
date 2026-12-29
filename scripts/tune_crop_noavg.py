@@ -3,8 +3,8 @@ Step 2c: like tune_fullframe_windows.py, plus max_temporal_gap_sec of average_ov
 Original text: Step 2: tune the post-processing for the FULL FRAME, scored only on the time windows that overlap an annotated run
 (the same temporal windows the crop evaluation uses). Saved predictions only (preds.pkl of scripts/eval_fullframe.py), CPU.
 Videos are split in two halves: tuned on one half, checked on the other (and the reverse).
-Searches: confidence cutoff before merging, merge radius (bee lengths), time radius, direction radius, min_samples, mean/median,
-and how many detections per window are kept. Union boundary and the loss bee table stay fixed.
+Searches: confidence cutoff before merging, merge radius (mm), time radius, direction radius, min_samples, mean/median,
+and how many detections per window are kept. Union boundary stays fixed.
 Usage: python scripts/tune_fullframe_windows.py <config.yaml> <dir1> [dir2 ...] [--n_trials 80] [--long 640] [--objective all|lab_average]
 Writes sbatch/prf/fullframe_windows_tune_<half>.csv"""
 import argparse, os, pickle, sys, time
@@ -13,7 +13,7 @@ sys.path.insert(0, os.getcwd())
 sys.path.insert(0, 'scripts')
 import optuna
 from src.utils.dance_eval import (average_overlapping_predictions, compute_dance_level_metrics,
-                                  cross_window_cluster_predictions, lab_source)
+                                  cross_window_cluster_predictions, cluster_options, radius_mm, lab_source)
 from val_labels import corrected_truth, drop_ignored_predictions, ignored_runs
 ap = argparse.ArgumentParser()
 ap.add_argument('config'); ap.add_argument('dirs', nargs='+')
@@ -57,30 +57,27 @@ for h in 'AB':
 cache = {}
 
 
+TIME = 'max_pause_ms' if pp.get('max_pause_ms') is not None else 'temporal_threshold_ms'  # the time limit that the config uses
+
+
 def cluster(p):
     if not p.get('avg', True):                       # no averaging: the raw window detections go to the clustering
         return cross_window_cluster_predictions(
-            [D['preds'][i][:p['top']] for i in idx], origins, names, sizes, video_fps=video_fps, spatial_threshold=pp['spatial_threshold'],
-            temporal_threshold_sec=p['temporal_threshold_ms'] / 1000.0, confidence_threshold=p['confidence_threshold'],
-            min_samples=p['min_samples'], mode=p['mode'], direction_threshold_deg=p['direction_threshold_deg'],
-            bee_size_multiplier=p['bee_size_multiplier'], bee_table='loss', temporal_boundary='union')
+            [D['preds'][i][:p['top']] for i in idx], origins, names, sizes, video_fps=video_fps, **cluster_options({**pp, **p, 'temporal_boundary': 'union'}))
     key = (p['top'], round(p.get('gap', 1.0), 4))
     if key not in cache:                  # the averaging does not depend on the clustering settings
         preds = [D['preds'][i][:key[0]] for i in idx]
         cache.clear()
         cache[key] = average_overlapping_predictions(preds, origins, names, window_ranges=ranges, video_fps=video_fps, max_temporal_gap_sec=key[1])
     return cross_window_cluster_predictions(
-        cache[key], origins, names, sizes, video_fps=video_fps, spatial_threshold=pp['spatial_threshold'],
-        temporal_threshold_sec=p['temporal_threshold_ms'] / 1000.0, confidence_threshold=p['confidence_threshold'],
-        min_samples=p['min_samples'], mode=p['mode'], direction_threshold_deg=p['direction_threshold_deg'],
-        bee_size_multiplier=p['bee_size_multiplier'], bee_table='loss', temporal_boundary='union')
+        cache[key], origins, names, sizes, video_fps=video_fps, **cluster_options({**pp, **p, 'temporal_boundary': 'union'}))
 
 
 def score(runs, subset, lab='all', cut=0.0):
     vids = [v for v in subset if (lab == 'all' or lab_source(v) == lab)]
     kept = {v: [q for q in runs.get(v, []) if q['confidence'] >= cut] for v in vids}
     kept, _ = drop_ignored_predictions(kept, ign, {v: video_res[v] for v in vids}, {v: video_fps[v] for v in vids})
-    m = compute_dance_level_metrics(kept, {v: truth[v] for v in vids}, video_res, pos_thresholds=dl['pos_thresholds'],
+    m = compute_dance_level_metrics(kept, {v: truth[v] for v in vids}, video_res, pos_thresholds_mm=dl.get('pos_thresholds_mm'),
                                     iou_threshold_range=tuple(dl['iou_thresholds']), angular_thresholds=dl['angular_thresholds'])
     c, k = m['comprehensive'], m['coverage']
     return dict(mAP=c['map'], recall=k['recall'], precision=k['precision'], runs=k['total_predicted_runs'])
@@ -93,8 +90,8 @@ def objective_value(runs, subset):
 
 
 def settings(c):
-    return dict(confidence_threshold=c['confidence_threshold'], bee_size_multiplier=c['bee_size_multiplier'],
-                temporal_threshold_ms=c['temporal_threshold_ms'], direction_threshold_deg=c['direction_threshold_deg'],
+    return dict(confidence_threshold=c['confidence_threshold'], cluster_radius_mm=radius_mm(c),
+                temporal_threshold_ms=c['temporal_threshold_ms'], max_pause_ms=c.get('max_pause_ms'), direction_threshold_deg=c['direction_threshold_deg'],
                 min_samples=c['min_samples'], mode=c['mode'], top=10, gap=1.0, avg=True)
 
 
@@ -108,8 +105,8 @@ results = {}
 for tune, check in (('A', 'B'), ('B', 'A')) + ((('all', 'all'),) if args.fit_all else ()):
     def trial_fn(trial):
         p = dict(confidence_threshold=trial.suggest_float('confidence_threshold', 0.003, 0.3, log=True),
-                 bee_size_multiplier=trial.suggest_float('bee_size_multiplier', 0.25, 4.0, log=True),
-                 temporal_threshold_ms=trial.suggest_float('temporal_threshold_ms', 50, 1500, log=True),
+                 cluster_radius_mm=trial.suggest_float('cluster_radius_mm', 2.5, 45.0, log=True),
+                 **{TIME: trial.suggest_float(TIME, 0, 200) if TIME == 'max_pause_ms' else trial.suggest_float(TIME, 50, 1500, log=True)},
                  direction_threshold_deg=trial.suggest_categorical('direction_threshold_deg', [0, 15, 30, 45, 60, 90]),
                  min_samples=trial.suggest_categorical('min_samples', [1, 2, 3, 4]),
                  mode=trial.suggest_categorical('mode', ['mean', 'median']),
@@ -122,7 +119,7 @@ for tune, check in (('A', 'B'), ('B', 'A')) + ((('all', 'all'),) if args.fit_all
         return v
     study = optuna.create_study(direction='maximize', sampler=optuna.samplers.TPESampler(seed=42))
     cur = settings(pp)
-    study.enqueue_trial({k: cur[k] for k in ('confidence_threshold', 'bee_size_multiplier', 'temporal_threshold_ms', 'direction_threshold_deg', 'min_samples', 'mode', 'top', 'gap') + (('avg',) if args.avg == 'search' else ())})
+    study.enqueue_trial({k: cur[k] for k in ('confidence_threshold', 'cluster_radius_mm', TIME, 'direction_threshold_deg', 'min_samples', 'mode', 'top', 'gap') + (('avg',) if args.avg == 'search' else ())})
     optuna.logging.set_verbosity(optuna.logging.WARNING)
     study.optimize(trial_fn, n_trials=args.n_trials)
     best = {**cur, **study.best_params}

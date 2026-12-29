@@ -3,7 +3,8 @@ Full-frame test: how well does the model do when nobody tells it where the dance
 
 For a few test videos the same checkpoint is scored with the same dance metric on:
   crops      224x224 crops placed with the true position (what training does)
-  full frame the whole frame at its own size, padded to a multiple of 16, sliding over the whole video
+  full frame the whole frame at its own size, padded to a multiple of 16, sliding over the whole video.
+             Only windows that overlap a labelled run are scored; --whole_video scores all, for completely labelled videos
   shrunk     the whole frame shrunk so that its longer side is 640 (aspect ratio kept, like YOLO), padded;
              detected positions are converted back to original pixels
 
@@ -36,7 +37,8 @@ from src.data.dataframes import build_transforms, prepare_dataframes
 from src.data.dataset import TemporalWaggleCollator, VideoYoloDataset
 from src.models.model_temporal_cls import model_class
 from src.utils.dance_eval import (average_overlapping_predictions, compute_crop_origins,
-                                  compute_dance_level_metrics, cross_window_cluster_predictions,
+                                  compute_dance_level_metrics, cross_window_cluster_predictions, cluster_options,
+                                  labelled_windows,
                                   deduplicate_gt_dances)
 from src.utils.eval_utils import get_preds_gt
 from src.utils.eval_utils import frames_to_offsets
@@ -179,15 +181,10 @@ def evaluate(label, preds, origins, names, res, starts, ends, video_fps, gt, vid
     else:                                                      # no averaging: window detections go straight to the clustering
         averaged = preds
     runs = cross_window_cluster_predictions(
-        averaged, origins, names, res, video_fps=video_fps, spatial_threshold=pp["spatial_threshold"],
-        temporal_threshold_sec=pp.get("temporal_threshold_ms", 300) / 1000.0,
-        confidence_threshold=pp["confidence_threshold"], min_samples=pp.get("min_samples", 1),
-        mode=pp.get("mode", "mean"), direction_threshold_deg=pp.get("direction_threshold_deg", 30.0),
-        bee_size_multiplier=pp.get("bee_size_multiplier"), bee_table=pp.get("bee_table"), temporal_boundary=pp.get("temporal_boundary", "mean"),
-        merge_fragments=pp.get("merge_fragments"))
+        averaged, origins, names, res, video_fps=video_fps, **cluster_options(pp))
     for group, vids in [("all videos", videos)] + [(v, [v]) for v in videos]:
         m = compute_dance_level_metrics({v: runs.get(v, []) for v in vids}, {v: gt[v] for v in vids}, video_res,
-                                        pos_thresholds=dl["pos_thresholds"],
+                                        pos_thresholds_mm=dl.get("pos_thresholds_mm"),
                                         iou_threshold_range=tuple(dl["iou_thresholds"]),
                                         angular_thresholds=dl["angular_thresholds"])
         c = m["coverage"]
@@ -240,6 +237,8 @@ def main():
                         help="full-frame variants: length of the longer side after shrinking, 0 = original size")
     parser.add_argument("--stride", type=int, default=8, help="frames between two full-frame windows")
     parser.add_argument("--max_dets", type=int, default=10, help="detections kept per full-frame window (same as the crops; 10, 20 and 100 give the same mAP)")
+    parser.add_argument("--whole_video", action="store_true",
+                        help="score every window, also between the labelled runs (only for completely labelled videos)")
     parser.add_argument("--max_frames", type=int, default=None, help="only the first frames (quick check)")
     parser.add_argument("--fast_read", action="store_true",
                         help="cv2 grayscale, normalise on the GPU and read the video in a second thread (about 1.8x faster)")
@@ -394,11 +393,14 @@ def main():
              video_fps, gt, video_res, config, videos)
     for long_side, full in variants.items():
         name = f"full frame {long_side} wide" if long_side else "full frame original size"
+        scored = labelled_windows(full["names"], full["starts"], full["ends"], gt)
+        idx = [i for i, labelled in enumerate(scored) if labelled or args.whole_video]
+        print(f"INFO {name}: {len(idx)} of {len(scored)} windows are scored", flush=True)
+        origins, names, res, starts, ends = ([full[k][i] for i in idx] for k in ("origins", "names", "res", "starts", "ends"))
         for keep in (crop_dets, args.max_dets):
-            kept = [p[:keep] for p in full["preds"]]           # lists are already sorted by confidence
-            runs = evaluate(f"{name}, top {keep}", kept, full["origins"], full["names"], full["res"],
-                            full["starts"], full["ends"], video_fps, gt, video_res, config, videos,
-                            block="post_process_fullvideo" if "post_process_fullvideo" in config else "post_process_fullframe")   # the printed full-frame score is for whole videos
+            kept = [full["preds"][i][:keep] for i in idx]      # lists are already sorted by confidence
+            runs = evaluate(f"{name}, top {keep}", kept, origins, names, res, starts, ends, video_fps, gt, video_res, config,
+                            videos, block="post_process_fullvideo" if args.whole_video else "post_process_fullframe")
         out_path = os.path.join(args.out_dir, f"{os.path.splitext(videos[0])[0]}_{long_side or 'original'}")
         draw(os.path.join(data_cfg["data_dir"], videos[0]), out_path, gt[videos[0]], runs.get(videos[0], []),
              args.max_frames)

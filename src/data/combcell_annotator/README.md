@@ -4,16 +4,29 @@ Measures how large a comb cell is in pixels, for each recording setup, by having
 cells. A comb cell is close to a physical constant, so once its pixel size is known for a video, the
 size of anything else in that video — a bee — can be estimated from it.
 
-This is what lets clustering express its radius in bee lengths instead of pixels, and therefore
-transfer across cameras at different distances from the comb.
+This is what lets the code give distances in millimetres instead of pixels, and therefore transfer
+across cameras at different distances from the comb.
 
 ## Where the output goes
 
-The measurement ends up in **`BEE_LENGTH_FRACTION`** in `src/utils/dance_eval.py`, as bee length
-divided by frame width, per lab. `post_process.bee_size_multiplier` in the main config multiplies
-it. See [configs/README.md](../../../configs/README.md).
+Nothing uses these clicked values any more. The code reads `output/cell_px.csv`, one row per
+recording, written by [`measure_cells.py`](measure_cells.py), which finds the cells in the frames
+without clicking. The scores and the training targets use the same table. The annotator
+remains as a manual check.
 
-Copying the numbers across is manual — nothing reads `output/` at runtime.
+Column `method` of `cell_px.csv`: `auto` (measured by the script), `by hand` (rows of cells clicked by a
+person) or `read from image` (read off an enlarged frame, not checked by a person). Recordings that are
+missing in the table get the median of their setup (Nieh: setup and day).
+
+How accurate it is, checked against 29 random recordings in which a person clicked rows of cells without
+seeing the script's value:
+
+| Scale used | Recordings | Median error | Largest error |
+|---|---|---|---|
+| `auto` | 22 | 3.2 % | 15.9 % |
+| median of the day (Nieh only) | 6 | 9.1 % | 16.9 % |
+
+If the scale of one recording matters, look at it with `measure_cells.py --overlay`.
 
 ## What it does
 
@@ -62,9 +75,9 @@ shape: circle              # circle or hexagon
 save_csv: true             # write CSVs to output/ when finished
 ```
 
-`n_videos: 1` and `n_frames: 1` are deliberate, not placeholders. Camera position and distance are
-fixed within a lab, so a second recording or a second frame re-measures the same constant. Annotate
-several cells within the one frame instead — that is where the useful averaging happens.
+`n_frames: 1` is enough because the camera does not move within a recording. Between recordings it
+does: the cell size of the Nieh recordings differs by up to a factor of 2.8, so one recording per lab
+does not give the scale of the lab. Annotate several cells within the one frame.
 
 > Earlier versions took a `rotation:` key per subfolder. It no longer has any effect: the videos are
 > preprocessed training clips assumed to be correctly oriented, and rotation is fixed at 0 in the

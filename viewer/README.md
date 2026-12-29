@@ -47,6 +47,7 @@ Configuration is read from `configs/config.yaml` at the repository root, or from
   split is drawn from `train_ratio`.
 - `post_process`: clustering of the crop predictions and of the Evaluate page.
 - `post_process_fullvideo`: clustering of whole-video predictions. Without it `post_process` is used.
+  The time slider sets `max_pause_ms` if the config has it, else `temporal_threshold_ms`.
 - `eval.peak_filter` and `eval.dance_level`: peak filter and matching thresholds, as in training.
 
 ## Remote access
@@ -89,7 +90,7 @@ Toggle with the **Predictions** button or `P`. The first dropdown selects what t
 | **Whole video** | predictions on the whole frames of the whole video, without using the annotations. **Run Inference** computes them |
 
 Whole-video inference follows `scripts/eval_fullframe.py`: frames are shrunk to 640 px on the long
-side and a window starts every 4 frames. The settings in `post_process_fullvideo` were tuned with this.
+side and a window starts every 4 frames. The settings in `post_process_fullvideo` were chosen with this.
 
 Results are stored in `viewer/.pred_cache/` and survive a restart. A retrained checkpoint, a changed
 config or, for crops, a changed annotation table is computed anew; old folders can be deleted.
@@ -100,7 +101,7 @@ The second dropdown selects what is drawn:
 |---|---|
 | **Raw (decoded)** | every per-window detection above threshold, straight out of the grid |
 | **Averaged** | crops: detections merged across overlapping windows (the same as Raw if the config has `average_overlapping: false`). Whole video: the final runs |
-| **Runs (clustered)** | full post-processing — DBSCAN in normalised space, producing one marker per waggle run |
+| **Runs (clustered)** | full post-processing — DBSCAN in millimetres and seconds, producing one marker per waggle run |
 
 **Runs (clustered)** is the mode that corresponds to what evaluation scores, so it is the honest one to
 judge quality by. Raw and Averaged are diagnostic: they show how much of the model's output the

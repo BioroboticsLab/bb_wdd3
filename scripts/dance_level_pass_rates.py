@@ -22,13 +22,15 @@ from src.utils.dance_eval import (
     deduplicate_gt_dances,
     average_overlapping_predictions,
     cross_window_cluster_predictions,
+    cluster_options,
 )
+from src.utils.diagnostic import compute_dance_pass_rates
 
 SEED = 42
 
 # Single representative combo. Angular matches window-level's most recent test
 # (15 deg) for a direct, apples-to-apples comparison on the axis in question.
-POS_T = 0.06     # normalized position threshold (dance-level's own scale)
+POS_T_MM = 10.6  # position threshold on the comb, 1 bee length
 IOU_T = 0.3      # temporal IoU threshold
 ANG_T = 15.0     # angular threshold, deg -- matches window-level's Pass angular test
 
@@ -104,81 +106,11 @@ def main(args):
     predicted_runs = cross_window_cluster_predictions(
         averaged, crop_origins, all_video_names, all_original_res,
         video_fps=video_fps,
-        spatial_threshold=config['post_process']['spatial_threshold'],
-        temporal_threshold_sec=config['post_process'].get('temporal_threshold_ms', 300) / 1000.0,
-        confidence_threshold=config['post_process']['confidence_threshold'],
-        min_samples=config['post_process'].get('min_samples', 1),
-        mode=config['post_process'].get('mode', 'mean'),
-        direction_threshold_deg=config['post_process'].get('direction_threshold_deg', 30.0),
+        **cluster_options({'temporal_boundary': 'union', **config['post_process']}),
     )
 
-    # Normalize GT positions to [0,1], same as compute_dance_level_metrics does
-    gt_norm = {}
-    for vname, dances in gt_dances.items():
-        res = video_res.get(vname)
-        if res is None:
-            continue
-        orig_h, orig_w = res
-        gt_norm[vname] = [
-            {**d, 'position': [d['position'][0] / orig_w, d['position'][1] / orig_h]}
-            for d in dances
-        ]
-
-    # Flatten all predictions across videos, sorted by confidence descending
-    all_preds_flat = []
-    for vname, preds in predicted_runs.items():
-        for pred in preds:
-            all_preds_flat.append((pred['confidence'], vname, pred))
-    all_preds_flat.sort(key=lambda x: x[0], reverse=True)
-
-    total_gt = sum(len(v) for v in gt_norm.values())
-    n_spatial_pass = n_temporal_pass = n_angular_pass = n_all_pass = 0
-    matched_gts = {vname: set() for vname in gt_norm}
-
-    for conf, vname, pred in all_preds_flat:
-        vgts = gt_norm.get(vname, [])
-        best_cost, best_idx = float('inf'), None
-        for gidx, gt in enumerate(vgts):
-            if gidx in matched_gts[vname]:
-                continue
-            pos_dist = np.sqrt((pred['position'][0] - gt['position'][0]) ** 2 +
-                                (pred['position'][1] - gt['position'][1]) ** 2)
-            gt_s, gt_e = gt['temporal_offsets']
-            pr_s, pr_e = pred['temporal_offsets']
-            inter = max(0, min(gt_e, pr_e) - max(gt_s, pr_s))
-            union = max(gt_e, pr_e) - min(gt_s, pr_s)
-            tiou = inter / union if union > 0 else 0
-            gd = np.array(gt['direction']); gd = gd / (np.linalg.norm(gd) + 1e-8)
-            pd_ = np.array(pred['direction']); pd_ = pd_ / (np.linalg.norm(pd_) + 1e-8)
-            ang_err = np.degrees(np.arccos(np.clip(np.dot(gd, pd_), -1.0, 1.0)))
-
-            # per-axis pass counters, over every candidate pair considered
-            # (mirrors window-level's per-pair check, just within real matching)
-            if pos_dist <= POS_T:
-                n_spatial_pass += 1
-            if tiou >= IOU_T:
-                n_temporal_pass += 1
-            if ang_err <= ANG_T:
-                n_angular_pass += 1
-            if pos_dist <= POS_T and tiou >= IOU_T and ang_err <= ANG_T:
-                n_all_pass += 1
-                cost = pos_dist / POS_T + (1 - tiou) + ang_err / ANG_T
-                if cost < best_cost:
-                    best_cost, best_idx = cost, gidx
-        if best_idx is not None:
-            matched_gts[vname].add(best_idx)
-
-    n_pairs_considered = sum(len(gt_norm.get(vname, [])) for _, vname, _ in all_preds_flat)
-    print(f"\nCombo: pos<={POS_T} (normalized), iou>={IOU_T}, angular<={ANG_T} deg")
-    print(f"GT dances: {total_gt} | Predicted runs: {len(all_preds_flat)}")
-    print(f"Candidate pairs considered: {n_pairs_considered}")
-    print(f"Pass spatial:  {n_spatial_pass} ({100*n_spatial_pass/n_pairs_considered:.1f}%)")
-    print(f"Pass temporal: {n_temporal_pass} ({100*n_temporal_pass/n_pairs_considered:.1f}%)")
-    print(f"Pass angular:  {n_angular_pass} ({100*n_angular_pass/n_pairs_considered:.1f}%)")
-    print(f"Pass ALL three (candidate pairs): {n_all_pass} ({100*n_all_pass/n_pairs_considered:.1f}%)")
-    n_detected = sum(len(v) for v in matched_gts.values())
-    print(f"Dances actually matched (post-greedy-assignment): {n_detected}/{total_gt} "
-          f"({100*n_detected/total_gt:.1f}%)")
+    compute_dance_pass_rates(predicted_runs, gt_dances, video_res, pos_threshold_mm=POS_T_MM,
+                             iou_threshold=IOU_T, angular_threshold=ANG_T)
 
 
 def get_args():

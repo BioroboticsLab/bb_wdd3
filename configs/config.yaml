@@ -96,7 +96,7 @@ post_process:
   mode: mean
   temporal_threshold: 8
   strategy: cluster_consolidate
-  bee_size_multiplier: 0.5
+  cluster_radius_mm: 5.3  # merge radius on the comb
 loss:
   lambda_obj: 12.0
   lambda_coord: 7.5
@@ -140,15 +140,10 @@ eval:
     match_pairs: hungarian
   dance_level:
     enabled: true
-    pos_thresholds: # avg bee size across all video sources 0.0443
-    #- 0.03
-    #- 0.04
-    #- 0.06
-    #- 0.08
-    #- 0.1
-    - 0.045 # within one bee size away
-    - 0.090 # within two bee sizes away
-    - 0.135 # within three bee sizes away
+    pos_thresholds_mm:  # on the comb, scale measured in each recording
+    - 10.6  # one bee length
+    - 21.2
+    - 31.8
     iou_thresholds:
     - 0.3
     - 0.7
