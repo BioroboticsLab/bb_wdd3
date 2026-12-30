@@ -135,6 +135,7 @@
         <div class="ann-list" id="rev-list"></div>
         <div class="ann-status" id="rev-status"></div>
         <div class="ann-tip">
+          The ring is yellow while the bee waggles, dashed for predictions and solid for annotations.
           <kbd>↓</kbd> <kbd>↑</kbd> next / previous, <kbd>Space</kbd> play in a loop, <kbd>Enter</kbd> accept into the
           ground truth, <kbd>P</kbd> hide markers, <kbd>Esc</kbd> deselect. Wrong angle? Drag on the video in the
           waggle direction, then <kbd>Enter</kbd>. <kbd>E</kbd> opens all fields. Double-click the video to zoom in anywhere.
@@ -304,7 +305,7 @@ const state = {
   predictionMode: 'averaged', // 'raw', 'averaged', or 'clustered'
   predConfThreshold: 0.3, // confidence threshold for display
   predictions: null,      // { raw: [...], averaged: [...] }
-  predictionsLoading: false,
+  predictionsLoading: null, // video whose predictions are being loaded
   clusterData: null,      // { raw, consolidated, n_clusters, n_noise, params }
   clusterParams: { spatial_threshold: 30, temporal_threshold_ms: 300, confidence_threshold: 0.0, min_samples: 1, direction_threshold_deg: 30, mode: 'median', cluster_radius_mm: null },
   checkpointInfo: null,
@@ -530,7 +531,7 @@ async function selectVideo(videoName, isExternal = false) {
   $('#empty-state').style.display = 'none';
 
   // Reset predictions for new video
-  state.predictions = null;
+  state.predictions = state.predictionsLoading = null;
   setClusterData(null);
 
   try {
@@ -571,7 +572,7 @@ async function selectVideo(videoName, isExternal = false) {
     prefetchAround(state.currentFrame);
 
     // Auto-fetch predictions if toggle is on (only for annotated videos)
-    if (state.showPredictions && !usesFullFrame()) {
+    if (state.showPredictions && !state.predictions && !usesFullFrame()) {
       fetchPredictions().then(() => {
         if (state.currentVideo) loadAndRenderFrame(state.currentFrame);
         renderTimeline();
@@ -605,7 +606,7 @@ function frameUrl(frameIdx, center) {
   return `${url}?view=${(view.x / state.videoWidth).toFixed(5)},${(view.y / state.videoHeight).toFixed(5)},${state.zoomLevel}`;
 }
 
-// After a jump the frames still loading for the old place only block the connection
+// After a jump the frames still loading for the old place, or queued before the new one, only block the connection
 function cancelLoads() {
   for (const img of state.pendingLoads.values()) {
     img.onload = img.onerror = null;
@@ -657,14 +658,15 @@ async function loadAndRenderFrame(frameIdx) {
   const idx = Math.max(0, Math.min(frameIdx, state.totalFrames - 1));
   state.currentFrame = idx;
   const url = frameUrl(idx);
-  if (!state.frameCache.has(url) && !state.pendingLoads.has(url)) cancelLoads();
+  const queued = [...state.pendingLoads.keys()].indexOf(url);
+  if (!state.frameCache.has(url) && (queued < 0 || (queued > PREFETCH_AHEAD && !state.isPlaying))) cancelLoads();
 
   try {
     const img = await loadFrameImage(url);
     if (url !== frameUrl(idx)) return;  // the video or the visible part changed meanwhile
     renderFrameOnCanvas(img, idx);
   } catch (err) {
-    if (url !== frameUrl(idx)) return;
+    if (url !== frameUrl(state.currentFrame)) return;  // cancelled, another frame is on its way
     // Draw error state
     ctx.fillStyle = '#1a1a2e';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
@@ -760,14 +762,16 @@ function renderFrameOnCanvas(img, frameIdx, view = getViewport(frameIdx)) {
   // Draw image in video coordinates: the image shows exactly the visible part (see frameUrl)
   ctx.drawImage(img, view.x, view.y, view.w, view.h);
 
+  const selected = selectedRun();
   if (state.showAnnotations) {
-    const gtStyle = state.showPredictions ? 'background' : 'normal';
-    drawAnnotations(ctx, frameIdx, Z, gtStyle);
+    state.annotations.forEach((run, i) => {
+      if (run.run_id !== selected?.run_id) drawRun(ctx, frameIdx, { ...run, label: `R${run.run_id}`, color: RUN_COLORS[i % RUN_COLORS.length] });
+    });
   }
 
   // Draw predictions overlay
   if (state.showPredictions && state.predictions) {
-    drawPredictions(ctx, frameIdx, Z);
+    drawPredictions(ctx, frameIdx, Z, selected);
   }
 
   // Draw crop box if model view is open
@@ -775,13 +779,14 @@ function renderFrameOnCanvas(img, frameIdx, view = getViewport(frameIdx)) {
     drawCropBox(ctx, state.lastModelView.crop, Z);
   }
 
-  drawArrow(ctx);
+  if (selected) drawRun(ctx, frameIdx, selected, true);
   ctx.restore();
 
   // Zoom indicator overlay (drawn outside the transform, in canvas coords)
   if (Z > 1) {
     ctx.save();
     ctx.fillStyle = 'rgba(0,0,0,0.55)';
+    ctx.beginPath();
     ctx.roundRect(cw - 70, 10, 60, 28, 6);
     ctx.fill();
     ctx.fillStyle = '#fff';
@@ -808,108 +813,75 @@ function getSizeScale(zoomLevel) {
   return getResScale() / zoomLevel;
 }
 
-function drawAnnotations(ctx, frameIdx, zoomLevel, style = 'normal') {
-  const pad = Math.round(state.videoFps);
-  const resScale = getResScale();
-  const s = getSizeScale(zoomLevel);
-  const isBg = style === 'background';
+const WAGGLE_COLOR = '#facc15';  // same as --waggle in viewer.css
+const EDIT_COLOR = '#22d3ee';
+const isWaggling = (run, frameIdx = state.currentFrame) => frameIdx >= run.waggle_start && frameIdx <= run.waggle_end;
 
-  for (let i = 0; i < state.annotations.length; i++) {
-    const run = state.annotations[i];
-    const color = RUN_COLORS[i % RUN_COLORS.length];
-    const { waggle_start, waggle_end, x, y, dir_x, dir_y, run_id } = run;
+// Marks an annotated or predicted run. A yellow ring around the bee, with arrow and label, means that it waggles in this frame.
+// Up to 1 s before and after that there is a faint dot. The selected run always has ring, arrow and label, its ring is white
+// while the bee does not waggle. Predicted runs have a dashed ring.
+function drawRun(ctx, frameIdx, run, selected = false) {
+  const { x, y, dir_x, dir_y, label, predicted } = run;
+  const pad = Math.round(state.videoFps), waggling = isWaggling(run, frameIdx), full = selected || waggling;
+  if (isNaN(x) || isNaN(y)) return;
+  if (!selected && (frameIdx < run.waggle_start - pad || frameIdx > run.waggle_end + pad)) return;
+  const px = screenPx();
+  const color = !selected ? run.color : annEditMode ? EDIT_COLOR : '#fff';
+  const stroke = (style, width) => {  // with a dark edge, to stand out from the bees
+    for (const [c, w, alpha] of [['#000', width + 2.5, 0.5], [style, width, 1]]) {
+      [ctx.strokeStyle, ctx.lineWidth, ctx.globalAlpha] = [c, w * px, alpha];
+      ctx.stroke();
+    }
+  };
+  ctx.save();
+  ctx.lineCap = 'round';
 
-    const isActive = frameIdx >= waggle_start && frameIdx <= waggle_end;
-    const isGhostBefore = !isActive && frameIdx >= (waggle_start - pad) && frameIdx < waggle_start;
-    const isGhostAfter = !isActive && frameIdx > waggle_end && frameIdx <= (waggle_end + pad);
-    const isGhost = isGhostBefore || isGhostAfter;
-
-    if (!isActive && !isGhost) continue;
-
-    // When predictions are active, GT becomes semi-transparent background
-    const baseAlpha = isBg ? 0.4 : 1.0;
-    const alpha = isActive ? baseAlpha : (isBg ? 0.15 : 0.25);
-
-    // Thicker dots/lines in background mode to visually distinguish
-    const dotScale = isBg ? 1.4 : 1.0;
-    const lineScale = isBg ? 1.6 : 1.0;
-    const dotR = isActive
-      ? Math.max(8 * s * dotScale, 3 * resScale)
-      : Math.max(6 * s * dotScale, 2 * resScale);
-
-    // Position dot
-    ctx.globalAlpha = alpha;
+  if (full) {
+    const r = Math.max(ringRadius(), 14 * px);
     ctx.beginPath();
-    ctx.arc(x, y, dotR, 0, Math.PI * 2);
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    if (predicted) ctx.setLineDash([9 * px, 9 * px]);
+    stroke(waggling ? WAGGLE_COLOR : '#fff', waggling && selected ? 4 : 1.5);
+    ctx.setLineDash([]);
+
+    const tip = arrowTip(run);
+    if (tip) {
+      const angle = Math.atan2(dir_y, dir_x), tail = selected ? 0.5 : 0;  // to line the arrow up with the body
+      ctx.beginPath();
+      ctx.moveTo(x - (tip.x - x) * tail, y - (tip.y - y) * tail);
+      ctx.lineTo(tip.x, tip.y);
+      for (const side of [-0.45, 0.45]) {
+        ctx.moveTo(tip.x, tip.y);
+        ctx.lineTo(tip.x - 12 * px * Math.cos(angle + side), tip.y - 12 * px * Math.sin(angle + side));
+      }
+      stroke(color, 2);
+    }
+
+    // The label is outside of the ring, so that it does not cover the bee: annotated runs at the top, predicted ones at the bottom
+    const lx = x + 0.75 * r + 6 * px, ly = y + (predicted ? 0.75 * r + 10 * px : -0.75 * r);
+    ctx.font = `bold ${12 * px}px Inter`;
+    ctx.textAlign = 'left';
+    ctx.globalAlpha = 0.75;
+    ctx.fillStyle = '#000';
+    ctx.fillRect(lx - 4 * px, ly - 12 * px, ctx.measureText(label).width + 8 * px, 16 * px);
+    ctx.globalAlpha = 1;
     ctx.fillStyle = color;
-    ctx.fill();
-    if (isActive) {
-      ctx.strokeStyle = '#fff';
-      ctx.lineWidth = Math.max(2.5 * s * lineScale, 0.5 * resScale);
-      ctx.stroke();
-    }
-
-    // Direction arrow
-    if (isActive) {
-      const arrowLen = Math.max(45 * s, 12 * resScale);
-      const endX = x + dir_x * arrowLen;
-      const endY = y + dir_y * arrowLen;
-
-      ctx.beginPath();
-      ctx.moveTo(x, y);
-      ctx.lineTo(endX, endY);
-      ctx.strokeStyle = color;
-      ctx.lineWidth = Math.max(3.5 * s * lineScale, 1 * resScale);
-      ctx.stroke();
-
-      // Arrowhead
-      const headLen = Math.max(10 * s, 4 * resScale);
-      const angle = Math.atan2(dir_y, dir_x);
-      ctx.beginPath();
-      ctx.moveTo(endX, endY);
-      ctx.lineTo(endX - headLen * Math.cos(angle - 0.4), endY - headLen * Math.sin(angle - 0.4));
-      ctx.moveTo(endX, endY);
-      ctx.lineTo(endX - headLen * Math.cos(angle + 0.4), endY - headLen * Math.sin(angle + 0.4));
-      ctx.strokeStyle = color;
-      ctx.lineWidth = Math.max(2.5 * s * lineScale, 0.8 * resScale);
-      ctx.stroke();
-    }
-
-    // Label — only in normal mode or when predictions off
-    if (isActive && !isBg) {
-      const fontSize = Math.max(13 * s, 5 * resScale);
-      const label = `R${run_id}`;
-      ctx.font = `bold ${fontSize}px Inter`;
-      ctx.textAlign = 'left';
-      const lx = x + 14 * s;
-      const ly = y - 14 * s;
-
-      const metrics = ctx.measureText(label);
-      ctx.fillStyle = 'rgba(0,0,0,0.7)';
-      ctx.fillRect(lx - 3 * s, ly - 12 * s, metrics.width + 6 * s, 16 * s);
-
-      ctx.fillStyle = color;
-      ctx.fillText(label, lx, ly);
-    }
-
-    // Label "GT" marker in background mode
-    if (isActive && isBg) {
-      const fontSize = Math.max(10 * s, 4 * resScale);
-      ctx.font = `${fontSize}px Inter`;
-      ctx.textAlign = 'left';
-      const lx = x + 14 * s;
-      const ly = y + 4 * s;
-      ctx.fillStyle = color;
-      ctx.fillText('GT', lx, ly);
-    }
-
-    ctx.globalAlpha = 1.0;
+    ctx.fillText(label, lx, ly);
   }
+
+  for (const [c, radius, alpha] of [['#000', 6, 0.5], [color, 4, 1]]) {
+    ctx.beginPath();
+    ctx.arc(x, y, radius * px, 0, Math.PI * 2);
+    ctx.globalAlpha = full ? alpha : 0.4 * alpha;
+    ctx.fillStyle = c;
+    ctx.fill();
+  }
+  ctx.restore();
 }
 
-function drawPredictions(ctx, frameIdx, zoomLevel) {
+function drawPredictions(ctx, frameIdx, zoomLevel, selected) {
   if (state.predictionMode === 'clustered') {
-    return drawClusteredPredictions(ctx, frameIdx, zoomLevel);
+    return drawClusteredPredictions(ctx, frameIdx, zoomLevel, selected);
   }
   if (!state.predictions) return;
   const resScale = getResScale();
@@ -1239,7 +1211,7 @@ function renderRunList() {
   list.innerHTML = state.annotations.map((run, i) => {
     const color = RUN_COLORS[i % RUN_COLORS.length];
     return `
-      <div class="ann-item" data-idx="${i}" data-run-id="${run.run_id}">
+      <div class="ann-item" data-idx="${i}" data-run-id="${run.run_id}" data-waggle_start="${run.waggle_start}" data-waggle_end="${run.waggle_end}">
         <span class="ann-dot" style="background: ${color}"></span>
         <span class="ann-id">R${run.run_id}</span>
         <span class="ann-frames">${run.waggle_start}–${run.waggle_end}</span>
@@ -1294,13 +1266,8 @@ function jumpToRun(idx) {
 }
 
 function updateRunListHighlight() {
-  document.querySelectorAll('#ann-list .ann-item').forEach((el, i) => {
-    const run = state.annotations[i];
-    if (!run) return;
-    const active = state.currentFrame >= run.waggle_start && state.currentFrame <= run.waggle_end;
-    el.classList.toggle('active-frame', active);
-    el.classList.toggle('selected', i === annSelectedIdx);
-  });
+  document.querySelectorAll('.ann-item').forEach(el => el.classList.toggle('active-frame', isWaggling(el.dataset, shown?.frameIdx)));
+  document.querySelectorAll('#ann-list .ann-item').forEach((el, i) => el.classList.toggle('selected', i === annSelectedIdx));
 }
 
 // --- Annotation editing ---
@@ -1489,55 +1456,34 @@ function showAnnStatus(msg, type) {
 const ARROW_TIP = 'Drag on the video to turn the arrow, drag its dot to move it. <kbd>Enter</kbd> saves, <kbd>Esc</kbd> cancels.';
 let arrowDrag = null; // { from, clientX, clientY, part: 'tip' | 'dot' | 'free', run: values at the start }
 
-// Run whose arrow is shown and can be dragged: the one in the editor, else the selected prediction or annotated run
-function arrowRun() {
+// Run whose arrow can be dragged: the one in the editor, else the selected prediction or annotated run
+function selectedRun() {
   if (annEditMode) {
-    const [x, y, dir_x, dir_y] = ['x', 'y', 'dx', 'dy'].map(id => parseFloat($(`#ann-${id}`).value));
-    return { x, y, dir_x, dir_y };
+    const [x, y, dir_x, dir_y, waggle_start, waggle_end] = ['x', 'y', 'dx', 'dy', 'start', 'end'].map(id => parseFloat($(`#ann-${id}`).value));
+    const which = annEditMode === 'edit' ? { run_id: annEditRunId, label: `R${annEditRunId}` } : { i: annEditSource && state.reviewIdx, label: 'new' };
+    return { x, y, dir_x, dir_y, waggle_start, waggle_end, ...which };
   }
   const pred = selectedPrediction();
-  if (pred) return state.showPredictions ? predictionFields(pred) : null;
+  if (pred) return state.showPredictions ? predictedRun(pred, state.reviewIdx) : null;
   const run = state.annotations[state.focusedRunIdx];
   const near = run && state.currentFrame >= run.waggle_start - state.videoFps && state.currentFrame <= run.waggle_end + state.videoFps;
-  return near && state.showAnnotations ? run : null;
+  return near && state.showAnnotations ? { ...run, label: `R${run.run_id}` } : null;
 }
+
+const predictedRun = (c, i) => ({
+  ...predictionFields(c), i, predicted: true, color: CLUSTER_COLORS[i % CLUSTER_COLORS.length], label: `C${i} ${(c.confidence * 100).toFixed(0)}%`,
+});
 
 // Video pixels per screen pixel
 const screenPx = () => shown.view.w / canvas.getBoundingClientRect().width;
 
-// One bee long, but never too short to grab. null without a direction
-function arrowTip(run) {
-  const len = Math.max(state.beeLength, 40 * screenPx()) / Math.hypot(run.dir_x, run.dir_y);
-  return Number.isFinite(len) ? { x: run.x + run.dir_x * len, y: run.y + run.dir_y * len } : null;
-}
+// One bee length, but within the picture at every zoom
+const ringRadius = () => Math.min(state.beeLength, 0.45 * shown.view.w, 0.45 * shown.view.h);
 
-function drawArrow(ctx) {
-  const run = arrowRun();
-  if (!run || isNaN(run.x) || isNaN(run.y)) return;
-  const px = screenPx();
-  const tip = arrowTip(run);
-  const color = annEditMode ? '#facc15' : '#fff';
-  ctx.save();
-  ctx.lineCap = 'round';
-  for (const [style, width] of [['rgba(0,0,0,0.6)', 4.5], [color, 2]]) {
-    ctx.strokeStyle = ctx.fillStyle = style;
-    ctx.lineWidth = width * px;
-    ctx.beginPath();
-    if (tip) {
-      const angle = Math.atan2(run.dir_y, run.dir_x);
-      ctx.moveTo(run.x - (tip.x - run.x) / 2, run.y - (tip.y - run.y) / 2);  // tail, to line it up with the body
-      ctx.lineTo(tip.x, tip.y);
-      for (const side of [-0.45, 0.45]) {
-        ctx.moveTo(tip.x, tip.y);
-        ctx.lineTo(tip.x - 12 * px * Math.cos(angle + side), tip.y - 12 * px * Math.sin(angle + side));
-      }
-    }
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.arc(run.x, run.y, (width + 2) * px, 0, Math.PI * 2);
-    ctx.fill();
-  }
-  ctx.restore();
+// On the ring, but never too close to the dot to grab. null without a direction
+function arrowTip(run) {
+  const len = Math.max(ringRadius(), 40 * screenPx()) / Math.hypot(run.dir_x, run.dir_y);
+  return Number.isFinite(len) ? { x: run.x + run.dir_x * len, y: run.y + run.dir_y * len } : null;
 }
 
 function redrawFrame() {
@@ -1558,10 +1504,10 @@ function setEditorDirection(dx, dy) {
   redrawFrame();
 }
 
-$('#ann-editor-container').addEventListener('input', redrawFrame);
+for (const change of ['input', 'click']) $('#ann-editor-container').addEventListener(change, redrawFrame);  // click: the "Current" buttons
 
 canvas.addEventListener('pointerdown', (e) => {
-  const run = e.button === 0 && shown && arrowRun();
+  const run = e.button === 0 && shown && selectedRun();
   if (!run) return;
   const from = mouseToVideo(e);
   const hit = p => p && Math.hypot(from.x - p.x, from.y - p.y) <= 12 * screenPx();
@@ -1578,8 +1524,8 @@ canvas.addEventListener('pointermove', (e) => {
       if (selectedPrediction()) adjustPrediction(state.reviewIdx);
       else startEditAnnotation(state.focusedRunIdx);
     }
-    if (isNaN(arrowRun().x) || isNaN(arrowRun().y)) setEditorPosition(d.from.x, d.from.y);  // new run: it starts here
-    d.run = arrowRun();
+    if (isNaN(selectedRun().x) || isNaN(selectedRun().y)) setEditorPosition(d.from.x, d.from.y);  // new run: it starts here
+    d.run = selectedRun();
   }
   const { x, y } = mouseToVideo(e);
   if (d.part === 'dot') setEditorPosition(d.run.x + x - d.from.x, d.run.y + y - d.from.y);
@@ -1594,7 +1540,7 @@ canvas.addEventListener('pointerup', (e) => {
   arrowDrag = null;
   if (!d || d.run || !annEditMode) return;
   // A click: position, with Shift the point the bee waggles towards
-  if (e.shiftKey) setEditorDirection(d.from.x - arrowRun().x, d.from.y - arrowRun().y);
+  if (e.shiftKey) setEditorDirection(d.from.x - selectedRun().x, d.from.y - selectedRun().y);
   else setEditorPosition(d.from.x, d.from.y);
 });
 canvas.addEventListener('pointercancel', () => { arrowDrag = null; });
@@ -1665,7 +1611,7 @@ function renderReviewList() {
   list.innerHTML = reviewItems().map(({ c, i, gt }) => {
     const [start, end] = c.temporal_offsets.map(Math.round);
     return `
-      <div class="ann-item ${i === state.reviewIdx ? 'selected' : ''}" data-i="${i}">
+      <div class="ann-item ${i === state.reviewIdx ? 'selected' : ''}" data-i="${i}" data-waggle_start="${start}" data-waggle_end="${end}">
         <span class="ann-dot" style="background: ${CLUSTER_COLORS[i % CLUSTER_COLORS.length]}"></span>
         <span class="ann-id">${(c.confidence * 100).toFixed(0)}%</span>
         <span class="ann-frames">C${i} · ${start}–${end} · ${((end - start) / state.videoFps).toFixed(1)} s</span>
@@ -1677,6 +1623,7 @@ function renderReviewList() {
       </div>`;
   }).join('');
   list.querySelector('.selected')?.scrollIntoView({ block: 'nearest' });
+  updateRunListHighlight();
 }
 
 $('#rev-list').addEventListener('click', (e) => {
@@ -1703,7 +1650,7 @@ function preloadReview() {
     return urls.filter(url => !state.frameCache.has(url));
   };
   const [start, end] = items[selected].c.temporal_offsets, half = Math.ceil(state.videoFps / 2);
-  let urls = around(items[selected], half, Math.min(Math.ceil(end - start) + half, 250));
+  let urls = [...around(items[selected], 0, Math.min(Math.ceil(end - start) + half, 250)), ...around(items[selected], half, -1)];  // as played
   if (!urls.length && items[selected + 1]) urls = around(items[selected + 1], PREFETCH_BEHIND, PREFETCH_AHEAD);
   for (const url of urls) loadFrameImage(url).catch(() => {});
 }
@@ -1902,11 +1849,12 @@ async function loadFullFrameResults() {
 async function fetchPredictions() {
   if (!state.currentVideo) return;
   if (usesFullFrame()) return loadFullFrameResults();
-  state.predictionsLoading = true;
+  const video = state.currentVideo;
+  if (state.predictionsLoading === video) return;  // the same data a second time would only drop the selected prediction
+  state.predictionsLoading = video;
   $('#pred-loading').style.display = 'inline';
 
   try {
-    const video = state.currentVideo;
     const data = await api(`/api/predictions/${video}`);
     if (video !== state.currentVideo || usesFullFrame()) return;
     state.predictions = { raw: data.raw, averaged: data.averaged };
@@ -1919,8 +1867,8 @@ async function fetchPredictions() {
     state.predictions = null;
     $('#ckpt-badge').textContent = 'No model';
   } finally {
-    state.predictionsLoading = false;
-    $('#pred-loading').style.display = 'none';
+    if (state.predictionsLoading === video) state.predictionsLoading = null;
+    if (!state.predictionsLoading) $('#pred-loading').style.display = 'none';
   }
 }
 
@@ -1994,7 +1942,7 @@ $('#btn-predictions').addEventListener('click', togglePredictions);
 $('#pred-source-select').addEventListener('change', async (e) => {
   e.target.blur();
   state.predSource = e.target.value;
-  state.predictions = null;
+  state.predictions = state.predictionsLoading = null;
   setClusterData(null);
   syncClusterParams();
   updateInferControls();
@@ -3136,7 +3084,7 @@ async function fetchClusterData(params) {
   const p = params || state.clusterParams;
   const video = state.currentVideo, fullFrame = usesFullFrame();
   const request = JSON.stringify([video, fullFrame, p]);
-  if (request === clusterRequest) return;  // the same data a second time would only drop the selected prediction
+  if (request === clusterRequest) return;  // see fetchPredictions
   clusterRequest = request;
   try {
     const resp = await fetch(`/api/cluster/${video}`, {
@@ -3199,7 +3147,7 @@ function buildClusterLegend() {
   }).join('');
 }
 
-function drawClusteredPredictions(ctx, frameIdx, zoomLevel) {
+function drawClusteredPredictions(ctx, frameIdx, zoomLevel, selected) {
   const d = state.clusterData;
   if (!d || !d.consolidated) return;
   const resScale = getResScale();
@@ -3227,85 +3175,12 @@ function drawClusteredPredictions(ctx, frameIdx, zoomLevel) {
     ctx.fill();
   }
 
-  // Pass 2: draw centroid diamonds with direction arrows
-  for (let ci = 0; ci < d.consolidated.length; ci++) {
-    const c = d.consolidated[ci];
-    if (c.confidence < state.predConfThreshold) continue;
-    const [tStart, tEnd] = c.temporal_offsets;
-    const isActive = frameIdx >= tStart && frameIdx <= tEnd;
-    const isGhost = !isActive && frameIdx >= (tStart - pad) && frameIdx <= (tEnd + pad);
-    const isSelected = ci === state.reviewIdx;
-    if (!isActive && !isGhost && !isSelected) continue;
-
-    const [cx, cy] = c.position;
-    const [dx, dy] = c.direction;
-    if (isSelected) {  // ring around the bee
-      ctx.globalAlpha = 0.9;
-      ctx.beginPath();
-      ctx.arc(cx, cy, state.beeLength, 0, Math.PI * 2);
-      ctx.strokeStyle = '#fff';
-      ctx.lineWidth = Math.max(1.5 * s, 0.5 * resScale);
-      ctx.stroke();
-    }
-    const color = CLUSTER_COLORS[ci % CLUSTER_COLORS.length];
-    const alpha = isActive ? 1.0 : 0.3;
-    const diamondR = Math.max(7 * s, 2.5 * resScale);
-
-    // Diamond shape
-    ctx.globalAlpha = alpha;
-    ctx.beginPath();
-    ctx.moveTo(cx, cy - diamondR);
-    ctx.lineTo(cx + diamondR, cy);
-    ctx.lineTo(cx, cy + diamondR);
-    ctx.lineTo(cx - diamondR, cy);
-    ctx.closePath();
-    ctx.fillStyle = color;
-    ctx.fill();
-    ctx.strokeStyle = '#fff';
-    ctx.lineWidth = Math.max(1.5 * s, 0.6 * resScale);
-    ctx.stroke();
-
-    // Direction arrow from centroid
-    if (isActive) {
-      const arrowLen = Math.max(35 * s, 10 * resScale);
-      const endX = cx + dx * arrowLen;
-      const endY = cy + dy * arrowLen;
-
-      ctx.beginPath();
-      ctx.moveTo(cx, cy);
-      ctx.lineTo(endX, endY);
-      ctx.strokeStyle = color;
-      ctx.lineWidth = Math.max(2.5 * s, 1 * resScale);
-      ctx.stroke();
-
-      // Arrowhead
-      const headLen = Math.max(8 * s, 3 * resScale);
-      const angle = Math.atan2(dy, dx);
-      ctx.beginPath();
-      ctx.moveTo(endX, endY);
-      ctx.lineTo(endX - headLen * Math.cos(angle - 0.4), endY - headLen * Math.sin(angle - 0.4));
-      ctx.moveTo(endX, endY);
-      ctx.lineTo(endX - headLen * Math.cos(angle + 0.4), endY - headLen * Math.sin(angle + 0.4));
-      ctx.strokeStyle = color;
-      ctx.lineWidth = Math.max(2 * s, 0.7 * resScale);
-      ctx.stroke();
-
-      // Label: cluster index + member count
-      const fontSize = Math.max(10 * s, 4 * resScale);
-      const label = `C${ci} ${(c.confidence * 100).toFixed(0)}% (${c.n_detections || 1})`;
-      ctx.font = `bold ${fontSize}px Inter`;
-      ctx.textAlign = 'left';
-      const lx = cx + 10 * s;
-      const ly = cy - 10 * s;
-      const m = ctx.measureText(label);
-      ctx.fillStyle = 'rgba(0,0,0,0.85)';
-      ctx.fillRect(lx - 2 * s, ly - 10 * s, m.width + 6 * s, 14 * s);
-      ctx.fillStyle = color;
-      ctx.fillText(label, lx, ly);
-    }
-  }
-
   ctx.globalAlpha = 1.0;
+
+  // Pass 2: the runs
+  d.consolidated.forEach((c, i) => {
+    if (c.confidence >= state.predConfThreshold && i !== selected?.i) drawRun(ctx, frameIdx, predictedRun(c, i));
+  });
 }
 
 // --- Cluster tab in Pipeline Inspector ---
@@ -3450,6 +3325,19 @@ function syncClusterParams() {
 //  Init
 // ==========================================================================
 (async function init() {
+  // Sync cluster panel sliders with the current on-disk post_process config. Before the list of recordings: the runs of a
+  // recording opened without these settings would be joined with the built-in ones
+  try {
+    state.postProcess = await api('/api/config/post_process');
+    syncClusterParams();
+    if (state.postProcess.post_process.average_overlapping === false) {
+      // nothing is averaged with this config, so show the final runs
+      state.predictionMode = $('#pred-mode-select').value = 'clustered';
+    }
+  } catch (e) {
+    console.log('No post_process config available, using built-in defaults');
+  }
+
   await loadRecordingList();
   updateFrameInfo();
   renderTimeline();
@@ -3472,18 +3360,6 @@ function syncClusterParams() {
     }
   } catch (e) {
     console.log('No checkpoint endpoint available');
-  }
-
-  // Sync cluster panel sliders with the current on-disk post_process config
-  try {
-    state.postProcess = await api('/api/config/post_process');
-    syncClusterParams();
-    if (state.postProcess.post_process.average_overlapping === false) {
-      // nothing is averaged with this config, so show the final runs
-      state.predictionMode = $('#pred-mode-select').value = 'clustered';
-    }
-  } catch (e) {
-    console.log('No post_process config available, using built-in defaults');
   }
 })();
 </script>

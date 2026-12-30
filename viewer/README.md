@@ -121,8 +121,13 @@ covers the surroundings of annotated runs.
 A prediction that is not accepted needs no mark: it counts as a false positive wherever the evaluation
 scores the video.
 
-Selecting a run zooms in on it and marks the bee with a ring. `Space` plays the run in a loop, `P` hides
-the markers, `Z` changes the zoom. Then:
+Annotated and predicted runs are marked the same way: while a bee waggles, it has a yellow ring, an arrow
+and a label, and the entry in the list has a yellow frame. Up to one second before and after that, only a
+faint dot shows the place. The ring of a predicted run is dashed. The selected run always has its ring, which
+is thin and white while the bee does not waggle.
+
+Selecting a run zooms in on it. `Space` plays the run in a loop, `P` hides the markers, `Z` changes the
+zoom. Then:
 
 - `Enter` or ✓ adds the run to the ground truth and goes on to the next one.
 - If the angle is wrong, drag on the video in the waggle direction: the arrow on the bee follows. `Enter`

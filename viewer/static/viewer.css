@@ -13,6 +13,7 @@
   --green-ghost: rgba(34, 197, 94, 0.25);
   --amber: #f59e0b;
   --red: #ef4444;
+  --waggle: #facc15;  /* the bee waggles in the current frame, same as WAGGLE_COLOR */
   --scrollbar-bg: #1a1a3e;
   --scrollbar-thumb: #3a3a6a;
 }
@@ -1002,10 +1003,7 @@ kbd {
   background: var(--bg-tertiary);
   border-color: var(--accent);
 }
-.ann-item.active-frame {
-  border-color: var(--green);
-  background: rgba(34, 197, 94, 0.06);
-}
+.ann-item.active-frame { border-color: var(--waggle); }
 .ann-item .ann-dot {
   width: 8px; height: 8px; border-radius: 50%;
   flex-shrink: 0;
