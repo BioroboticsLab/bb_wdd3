@@ -73,6 +73,7 @@ header h1 span { font-size: 18px; margin-right: 4px; }
 }
 .btn:hover { background: var(--bg-card); border-color: var(--accent); }
 .btn.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+#btn-zoom { min-width: 80px; }  /* fits 15.9×: the header must not move while pinching */
 .btn-icon { padding: 6px 10px; font-size: 14px; }
 
 main { display: flex; flex: 1; overflow: hidden; }

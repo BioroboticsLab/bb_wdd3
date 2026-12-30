@@ -139,9 +139,12 @@ Accepted runs are saved like other edits (see below), with a `source` field that
 the confidence. Labels picked from a model's own predictions favour that model in an evaluation; the field
 allows to leave them out.
 
-Double-clicking the video zooms in on any spot, or selects the predicted run shown there. `Escape` goes
-back to following the annotated runs. Zoomed frames are cut from the widest copy of the recording, so the
-picture is as sharp as the footage allows whichever copy is open.
+On a trackpad, pinch to zoom in and out, up to 16×, and move the picture with two fingers. While your
+fingers move, the picture that is already there follows, and what lies around it is darker. The sharp
+picture is loaded when they rest. Double-clicking the video zooms in on any spot, or selects the predicted
+run shown there. Selecting a run centres on it again, `Escape` goes back to following the annotated runs.
+From 2× on, frames are cut from the widest copy of the recording, so the picture is as sharp as the footage
+allows whichever copy is open.
 
 ## Editing ground truth
 
@@ -218,6 +221,8 @@ nothing to score against, but it is the way to see how the model behaves on new 
 | `Enter` | Accept the selected prediction into the ground truth (Predictions tab), or save the edited run |
 | `E` | Adjust the selected prediction, then add it (Predictions tab) |
 | Drag on the video | Correct the direction of the selected run |
+| Pinch on the trackpad | Zoom in or out at the pointer |
+| Two fingers on the trackpad | Move the visible part of the video |
 | Double-click | Zoom in on a spot of the video |
 | `Escape` | Cancel annotation editing, or deselect the prediction |
 | `R` | Random recording |

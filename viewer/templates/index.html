@@ -38,7 +38,7 @@
       <button class="btn device-toggle" id="btn-device" title="Toggle inference device (GPU ↔ CPU)" style="display:none;">⚡ GPU</button>
       <span class="pred-loading" id="pred-loading" style="display:none;">⏳ Computing...</span>
     </div>
-    <button class="btn" id="btn-zoom" title="Cycle zoom: 1× → 2× → 4× → 8× (Z)">🔍 1×</button>
+    <button class="btn" id="btn-zoom" title="Cycle zoom: 1× → 2× → 4× → 8× (Z). Trackpad: pinch to zoom, two fingers to move">🔍 1×</button>
     <button class="btn" id="btn-eval" title="Open evaluation dashboard" onclick="window.open('/eval', '_blank')" style="background:rgba(34,197,94,0.1);border-color:rgba(34,197,94,0.3);color:#22c55e;">📊 Evaluate</button>
   </div>
 </header>
@@ -138,7 +138,8 @@
           The ring is yellow while the bee waggles, dashed for predictions and solid for annotations.
           <kbd>↓</kbd> <kbd>↑</kbd> next / previous, <kbd>Space</kbd> play in a loop, <kbd>Enter</kbd> accept into the
           ground truth, <kbd>P</kbd> hide markers, <kbd>Esc</kbd> deselect. Wrong angle? Drag on the video in the
-          waggle direction, then <kbd>Enter</kbd>. <kbd>E</kbd> opens all fields. Double-click the video to zoom in anywhere.
+          waggle direction, then <kbd>Enter</kbd>. <kbd>E</kbd> opens all fields. Pinch or double-click the
+          video to zoom in anywhere, move it with two fingers.
         </div>
       </div>
 
@@ -317,10 +318,10 @@ const state = {
   pipelineCache: {},
   isPlaying: false,
   playbackSpeed: 1.0,
-  zoomLevel: 1,           // 1, 2, 4, or 8
+  zoomLevel: 1,           // 1 to 16, ZOOM_LEVELS are the steps of the button
   focusedRunIdx: -1,      // which waggle run to center on (-1 = auto)
   reviewIdx: -1,          // selected prediction, index in clusterData.consolidated (-1 = none)
-  zoomTarget: null,       // {x, y} of a double-clicked spot to center on
+  zoomTarget: null,       // {x, y} to center on, set by a double-click or on the trackpad
   beeLength: 0,           // length of a bee in pixels of the current video
   frameCache: new Map(),  // frame URL → Image (loaded)
   pendingLoads: new Map(), // frame URL → Image (still loading)
@@ -551,8 +552,11 @@ async function selectVideo(videoName, isExternal = false) {
     // Native (highest) resolution for this recording, so marker sizes can
     // be scaled consistently across resolution tiers (see getSizeScale).
     const rec = !isExternal && state.recordings.find(r => r.base_id === state.currentBaseId);
-    const widths = rec ? rec.variants.map(v => v.width).filter(Boolean) : [];
+    const variants = rec ? rec.variants : [], widths = variants.map(v => v.width).filter(Boolean);
     state.nativeWidth = widths.length ? Math.max(...widths) : state.videoWidth;
+    // The copy that zoomed frames are cut from: see sharpest_copy on the server
+    const fpsTag = variants.find(v => v.video_name === videoName)?.fps_tag;
+    state.cutWidth = Math.max(state.videoWidth, ...variants.filter(v => v.exists && v.fps_tag === fpsTag).map(v => v.width || 0));
 
     // Size canvas to fill container at correct aspect ratio
     resizeCanvas();
@@ -598,17 +602,38 @@ async function selectVideo(videoName, isExternal = false) {
 // ==========================================================================
 //  Frame loading & rendering
 // ==========================================================================
-// Zoomed in, only the visible part is loaded, in the sharpest resolution there is
+const wholeFrameUrl = (frameIdx) => `/api/frame/${state.currentVideo}/${frameIdx}`;
+
+// From 2x on, only the visible part is loaded, in the sharpest resolution there is
 function frameUrl(frameIdx, center) {
-  const url = `/api/frame/${state.currentVideo}/${frameIdx}`;
-  if (state.zoomLevel === 1) return url;
+  const url = wholeFrameUrl(frameIdx);
+  if (state.zoomLevel < 2) return url;
   const view = getViewport(frameIdx, center);
   return `${url}?view=${(view.x / state.videoWidth).toFixed(5)},${(view.y / state.videoHeight).toFixed(5)},${state.zoomLevel}`;
 }
 
+// Part of the video an image shows, in video pixels: x, y, width, height. The server cuts it at whole pixels
+function imagePart(img) {
+  const view = img.src.split('?view=')[1];
+  if (!view) return [0, 0, state.videoWidth, state.videoHeight];
+  const [left, top] = view.split(','), px = state.videoWidth / state.cutWidth;
+  return [Math.round(left * state.cutWidth) * px, Math.round(top * state.videoHeight / px) * px, img.naturalWidth * px, img.naturalHeight * px];
+}
+
+// The loaded whole frame nearest in time. It shows what lies around the loaded part while the view is moved
+function backdrop(frameIdx) {
+  const start = wholeFrameUrl('');
+  let nearest = null, distance = Infinity;
+  for (const [url, img] of state.frameCache) {
+    const d = url.startsWith(start) && !url.includes('?') ? Math.abs(url.slice(start.length) - frameIdx) : Infinity;
+    if (d < distance) [nearest, distance] = [img, d];
+  }
+  return nearest;
+}
+
 // After a jump the frames still loading for the old place, or queued before the new one, only block the connection
 function cancelLoads() {
-  for (const img of state.pendingLoads.values()) {
+  for (const img of [...state.pendingLoads.values()].reverse()) {  // the waiting ones first, else each freed connection sends the next one
     img.onload = img.onerror = null;
     img.src = '';
   }
@@ -666,7 +691,7 @@ async function loadAndRenderFrame(frameIdx) {
     if (url !== frameUrl(idx)) return;  // the video or the visible part changed meanwhile
     renderFrameOnCanvas(img, idx);
   } catch (err) {
-    if (url !== frameUrl(state.currentFrame)) return;  // cancelled, another frame is on its way
+    if (gesturing() || url !== frameUrl(state.currentFrame)) return;  // cancelled, another frame is on its way
     // Draw error state
     ctx.fillStyle = '#1a1a2e';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
@@ -683,7 +708,7 @@ async function loadAndRenderFrame(frameIdx) {
 
 function getZoomCenter(frameIdx) {
   // Find the best bee position to center on:
-  // Priority: double-clicked spot > selected prediction > focused run > active waggle > nearest ghost > first run > frame center
+  // Priority: double-click or trackpad > selected prediction > focused run > active waggle > nearest ghost > first run > frame center
   const pad = Math.round(state.videoFps);
 
   if (state.zoomTarget) return state.zoomTarget;
@@ -748,7 +773,7 @@ function mouseToVideo(e) {
 
 function renderFrameOnCanvas(img, frameIdx, view = getViewport(frameIdx)) {
   shown = { img, frameIdx, view };
-  const Z = Math.round(state.videoWidth / view.w);
+  const Z = state.videoWidth / view.w;
   const cw = canvas.width;
   const ch = canvas.height;
 
@@ -759,8 +784,14 @@ function renderFrameOnCanvas(img, frameIdx, view = getViewport(frameIdx)) {
   ctx.scale(cw / view.w, ch / view.h);
   ctx.translate(-view.x, -view.y);
 
-  // Draw image in video coordinates: the image shows exactly the visible part (see frameUrl)
-  ctx.drawImage(img, view.x, view.y, view.w, view.h);
+  // Draw image in video coordinates. While the view is moved, it may not fill it: around it the backdrop, darker
+  const back = backdrop(frameIdx);
+  if (back && back !== img) {
+    ctx.globalAlpha = 0.5;
+    ctx.drawImage(back, 0, 0, state.videoWidth, state.videoHeight);
+    ctx.globalAlpha = 1;
+  }
+  ctx.drawImage(img, ...imagePart(img));
 
   const selected = selectedRun();
   if (state.showAnnotations) {
@@ -792,7 +823,7 @@ function renderFrameOnCanvas(img, frameIdx, view = getViewport(frameIdx)) {
     ctx.fillStyle = '#fff';
     ctx.font = 'bold 14px Inter';
     ctx.textAlign = 'center';
-    ctx.fillText(`${Z}×`, cw - 40, 30);
+    ctx.fillText(`${+Z.toFixed(1)}×`, cw - 40, 30);
     ctx.restore();
   }
 }
@@ -1006,7 +1037,7 @@ function startPlayback() {
     const elapsed = now - lastTime;
     const adjustedInterval = 1000 / (state.videoFps * state.playbackSpeed);
 
-    if (elapsed >= adjustedInterval) {
+    if (elapsed >= adjustedInterval && !gesturing()) {
       lastTime = now - (elapsed % adjustedInterval);
       let next = state.currentFrame + 1;
       const pred = selectedPrediction();
@@ -1640,18 +1671,26 @@ for (const box of ['#rev-missing', '#rev-span']) $(box).addEventListener('change
 });
 
 // Nothing left to load: get the rest of the loop of the selected run, then the start of the next run in the list. The connection
-// is the slow part of the viewer, so this uses the time while you look at the selected run.
+// is the slow part of the viewer, so this uses the time while you look at the selected run. Zoomed in, also a backdrop for every 2 s.
 function preloadReview() {
+  if (gesturing() || resting) return;
   const items = reviewItems(), selected = items.findIndex(r => r.i === state.reviewIdx);
-  if (selected < 0) return;
-  const around = ({ c }, before, after) => {
-    const urls = [], center = { x: c.position[0], y: c.position[1] }, start = Math.round(c.temporal_offsets[0]);
+  const around = ({ c }, before, after, center) => {
+    const urls = [], start = Math.round(c.temporal_offsets[0]);
     for (let f = Math.max(0, start - before); f <= Math.min(start + after, state.totalFrames - 1); f++) urls.push(frameUrl(f, center));
     return urls.filter(url => !state.frameCache.has(url));
   };
-  const [start, end] = items[selected].c.temporal_offsets, half = Math.ceil(state.videoFps / 2);
-  let urls = [...around(items[selected], 0, Math.min(Math.ceil(end - start) + half, 250)), ...around(items[selected], half, -1)];  // as played
-  if (!urls.length && items[selected + 1]) urls = around(items[selected + 1], PREFETCH_BEHIND, PREFETCH_AHEAD);
+  let urls = [];
+  if (selected >= 0) {
+    const [start, end] = items[selected].c.temporal_offsets, half = Math.ceil(state.videoFps / 2);
+    urls = [...around(items[selected], 0, Math.min(Math.ceil(end - start) + half, 250)), ...around(items[selected], half, -1)];  // as played
+  }
+  if (!urls.length) {
+    const next = selected >= 0 && items[selected + 1], step = 2 * Math.round(state.videoFps);
+    const whole = wholeFrameUrl(Math.min(Math.round(state.currentFrame / step) * step, state.totalFrames - 1));
+    if (state.zoomLevel >= 2 && (selected >= 0 || !state.isPlaying) && !state.frameCache.has(whole)) urls.push(whole);
+    if (next) urls.push(...around(next, PREFETCH_BEHIND, PREFETCH_AHEAD, { x: next.c.position[0], y: next.c.position[1] }));
+  }
   for (const url of urls) loadFrameImage(url).catch(() => {});
 }
 
@@ -1772,6 +1811,55 @@ canvas.addEventListener('dblclick', (e) => {
   state.zoomTarget = spot;
   loadAndRenderFrame(state.currentFrame);
 });
+
+// --- Trackpad: pinching zooms, two fingers move the visible part. Browsers report both as wheel events, a pinch with ctrlKey ---
+// The picture that is there follows at once. The sharp one is loaded when no event has come for 150 ms.
+let gesture = null; // { target: the zoomTarget it set last, moved: length of the way so far, timer }
+// Not for fingers that only rest on the trackpad: moving the view by a pixel would throw away all loaded frames. And no longer
+// when something else has moved the view, such as selecting the next run while a swipe still rolls out.
+const gesturing = () => shown && gesture?.moved > 10 && gesture.target === state.zoomTarget;
+let resting = 0; // timer. Loading ahead waits until the view has rested for a second, it would only block the connection for the next move
+
+$('#canvas-container').addEventListener('wheel', (e) => {
+  e.preventDefault();  // no zoom of the whole page, no swipe to the previous page
+  if (!gesture && (!shown || (state.zoomLevel === 1 && !e.ctrlKey))) return;  // nothing to move
+  gesture ??= { target: state.zoomTarget, moved: 0 };
+  clearTimeout(gesture.timer);
+  gesture.timer = setTimeout(endGesture, 150);
+  gesture.moved += Math.abs(e.deltaX) + Math.abs(e.deltaY);
+  if (!gesturing()) return;
+  resting = clearTimeout(resting);
+
+  const from = getViewport(state.currentFrame), before = state.zoomLevel, rect = canvas.getBoundingClientRect();
+  if (e.ctrlKey) setZoom(Math.max(1, Math.min(before * Math.exp(-e.deltaY / 100), 16)));
+  if (Math.max(before, state.zoomLevel) >= 2) cancelLoads();  // they are for the part seen before
+  const { w, h } = getViewport(state.currentFrame);
+  // Pinching keeps the spot under the pointer in place
+  const px = (e.clientX - rect.left) / rect.width, py = (e.clientY - rect.top) / rect.height;
+  const view = getViewport(state.currentFrame, {
+    x: from.x + px * from.w + (0.5 - px) * w + (e.ctrlKey ? 0 : e.deltaX / rect.width * w),
+    y: from.y + py * from.h + (0.5 - py) * h + (e.ctrlKey ? 0 : e.deltaY / rect.height * h),
+  });
+  state.zoomTarget = gesture.target = state.zoomLevel > 1 ? { x: view.x + w / 2, y: view.y + h / 2 } : null;
+  renderFrameOnCanvas(shown.img, shown.frameIdx, view);
+}, { passive: false });
+
+function endGesture() {
+  const active = gesturing();
+  gesture = null;
+  if (!active) return;
+  if (state.zoomLevel < 1.1) {  // meant as all the way out
+    setZoom(1);
+    state.zoomTarget = null;
+  }
+  resting = setTimeout(() => {
+    resting = 0;
+    if (!shown) return;  // another recording is being opened
+    prefetchAround(state.currentFrame);
+    if (!state.pendingLoads.size) preloadReview();  // all there already
+  }, 1000);
+  loadAndRenderFrame(state.currentFrame);
+}
 
 // ==========================================================================
 //  Random recording
@@ -1973,12 +2061,12 @@ $('#pred-conf-slider').addEventListener('change', (e) => e.target.blur());
 
 function setZoom(level) {
   state.zoomLevel = level;
-  $('#btn-zoom').textContent = `🔍 ${level}×`;
+  $('#btn-zoom').textContent = `🔍 ${+level.toFixed(1)}×`;
   $('#btn-zoom').classList.toggle('active', level > 1);
 }
 
 function cycleZoom() {
-  setZoom(ZOOM_LEVELS[(ZOOM_LEVELS.indexOf(state.zoomLevel) + 1) % ZOOM_LEVELS.length]);
+  setZoom(ZOOM_LEVELS.find(level => level > state.zoomLevel) || 1);
   if (state.zoomLevel === 1) state.zoomTarget = null;
   if (state.currentVideo) loadAndRenderFrame(state.currentFrame);
 }
