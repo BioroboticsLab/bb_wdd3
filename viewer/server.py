@@ -24,6 +24,7 @@ import threading
 import time
 import traceback
 from collections import Counter, OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 
 import cv2
 import numpy as np
@@ -462,8 +463,9 @@ class PredictionEngine:
         rows = np.flatnonzero(dataset.data['video_name'] == video_name)
         if not len(rows):
             raise ValueError(f'{video_name} has no windows in the annotation table.')
-        for i in range(0, len(rows), size):
-            yield collate([dataset[j] for j in rows[i:i + size]])
+        with ThreadPoolExecutor(size) as readers:  # reading a window takes longer than the model
+            for i in range(0, len(rows), size):
+                yield collate(list(readers.map(dataset.__getitem__, rows[i:i + size])))
 
 
 prediction_engine = PredictionEngine()

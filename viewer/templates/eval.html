@@ -1071,10 +1071,10 @@ async function pollStatus() {
     const status = await (await fetch(evalUrl('eval/status'))).json();
     updateCkptInfo(status.checkpoint);
     updateProgress(status);
-    if (status.running) return startPolling();
-    stopPolling();
-    if (status.model_loaded && status.missing === 0) await loadResults();
-    else if (status.model_loaded && status.stage !== 'error') {
+    if (status.running) startPolling(); else stopPolling();
+    if (status.model_loaded && status.missing === 0) {  // also while another view is still being predicted
+      if (!status.running || resultsContainer.style.display !== 'block') await loadResults();
+    } else if (status.model_loaded && !status.running && status.stage !== 'error') {
       statusHint.textContent = `${status.missing} of ${status.videos} videos have no predictions yet. Click "Run Evaluation".`;
     }
   } catch (e) {
@@ -1085,11 +1085,20 @@ async function pollStatus() {
 }
 
 // The score with the current labels and the settings of the config
+let loadingView = null;  // polling goes on while a score is computed: ask once per view
 async function loadResults() {
+  const view = viewSelect.value;
+  if (loadingView === view) return;
+  loadingView = view;
   statusHint.textContent = 'Computing the score…';
-  const data = await (await fetch(evalUrl('eval/results'))).json();
-  if (data.error) statusHint.textContent = data.error;
-  else showResults(data);
+  try {
+    const data = await (await fetch(evalUrl('eval/results'))).json();
+    if (view !== viewSelect.value) return;  // switched to another view meanwhile
+    if (data.error) statusHint.textContent = data.error;
+    else showResults(data);
+  } finally {
+    if (loadingView === view) loadingView = null;
+  }
 }
 
 // ─── Run evaluation ─────────────────────────────────────────────────────────
