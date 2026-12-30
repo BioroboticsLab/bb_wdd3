@@ -598,10 +598,10 @@ async function selectVideo(videoName, isExternal = false) {
 //  Frame loading & rendering
 // ==========================================================================
 // Zoomed in, only the visible part is loaded, in the sharpest resolution there is
-function frameUrl(frameIdx) {
+function frameUrl(frameIdx, center) {
   const url = `/api/frame/${state.currentVideo}/${frameIdx}`;
   if (state.zoomLevel === 1) return url;
-  const view = getViewport(frameIdx);
+  const view = getViewport(frameIdx, center);
   return `${url}?view=${(view.x / state.videoWidth).toFixed(5)},${(view.y / state.videoHeight).toFixed(5)},${state.zoomLevel}`;
 }
 
@@ -637,11 +637,12 @@ function loadFrameImage(url) {
       state.frameCache.set(url, img);
       state.pendingLoads.delete(url);
       // Evict old cache entries
-      if (state.frameCache.size > 200) {
+      if (state.frameCache.size > 400) {
         const first = state.frameCache.keys().next().value;
         state.frameCache.delete(first);
       }
       resolve(img);
+      if (!state.pendingLoads.size) preloadReview();
     };
     img.onerror = () => {
       state.pendingLoads.delete(url);
@@ -719,10 +720,9 @@ function getZoomCenter(frameIdx) {
 }
 
 // Part of the video that is visible at the current zoom, in video pixels
-function getViewport(frameIdx) {
+function getViewport(frameIdx, center = getZoomCenter(frameIdx)) {
   const w = state.videoWidth / state.zoomLevel;
   const h = state.videoHeight / state.zoomLevel;
-  const center = getZoomCenter(frameIdx);
   // Clamp so we don't go outside the video
   return {
     x: Math.max(0, Math.min(center.x - w / 2, state.videoWidth - w)),
@@ -1426,6 +1426,7 @@ async function saveAnnotation() {
   const adjusted = annEditSource ? state.reviewIdx : -1;
   const pos = reviewItems().findIndex(r => r.i === adjusted);
   reviewBusy = true;
+  cancelLoads();  // otherwise saving waits until they are done
   try {
     let resp;
     if (annEditMode === 'add') {
@@ -1623,7 +1624,7 @@ function matchingRun(c) {
     && Math.hypot(c.position[0] - a.x, c.position[1] - a.y) <= 1.5 * state.beeLength);
 }
 
-// Predicted runs above the confidence slider, most confident first
+// Predicted runs above the confidence slider, in the order of the video
 function reviewItems(onlyMissing = $('#rev-missing').checked, onlySpan = $('#rev-span').checked) {
   const runs = onlySpan ? state.annotations : [];  // a video without labels shows all predictions
   const first = runs.length ? Math.min(...runs.map(a => a.waggle_start)) : -Infinity;
@@ -1632,7 +1633,7 @@ function reviewItems(onlyMissing = $('#rev-missing').checked, onlySpan = $('#rev
     .map((c, i) => ({ c, i, gt: matchingRun(c) }))
     .filter(r => r.c.confidence >= state.predConfThreshold && !(onlyMissing && r.gt)
       && r.c.temporal_offsets[1] >= first && r.c.temporal_offsets[0] <= last)
-    .sort((a, b) => b.c.confidence - a.c.confidence);
+    .sort((a, b) => a.c.temporal_offsets[0] - b.c.temporal_offsets[0]);
 }
 
 async function openReview() {
@@ -1691,6 +1692,22 @@ for (const box of ['#rev-missing', '#rev-span']) $(box).addEventListener('change
   renderReviewList();
 });
 
+// Nothing left to load: get the rest of the loop of the selected run, then the start of the next run in the list. The connection
+// is the slow part of the viewer, so this uses the time while you look at the selected run.
+function preloadReview() {
+  const items = reviewItems(), selected = items.findIndex(r => r.i === state.reviewIdx);
+  if (selected < 0) return;
+  const around = ({ c }, before, after) => {
+    const urls = [], center = { x: c.position[0], y: c.position[1] }, start = Math.round(c.temporal_offsets[0]);
+    for (let f = Math.max(0, start - before); f <= Math.min(start + after, state.totalFrames - 1); f++) urls.push(frameUrl(f, center));
+    return urls.filter(url => !state.frameCache.has(url));
+  };
+  const [start, end] = items[selected].c.temporal_offsets, half = Math.ceil(state.videoFps / 2);
+  let urls = around(items[selected], half, Math.min(Math.ceil(end - start) + half, 250));
+  if (!urls.length && items[selected + 1]) urls = around(items[selected + 1], PREFETCH_BEHIND, PREFETCH_AHEAD);
+  for (const url of urls) loadFrameImage(url).catch(() => {});
+}
+
 // Zoom level that shows at least 6 bee lengths
 const beeZoom = () => ZOOM_LEVELS.filter(z => state.videoWidth / z >= 6 * state.beeLength).pop() || 1;
 
@@ -1705,6 +1722,7 @@ function selectPrediction(i, frame = null) {
   state.focusedRunIdx = annSelectedIdx = -1;
   loadAndRenderFrame(frame ?? Math.round(c.temporal_offsets[0]));
   prefetchAround(state.currentFrame);
+  if (!state.pendingLoads.size) preloadReview();  // all there already
   renderReviewList();
 }
 
@@ -1740,12 +1758,11 @@ function showReviewStatus(msg, type) {
   $('#rev-status').textContent = msg;
 }
 
-// Prediction i (at position pos of the list) was added: on to the next missing one
+// Prediction i (at position pos of the list) was added: on to the next missing one, if there is one later in the video
 function reviewNext(i, pos, runId) {
   showReviewStatus(`C${i} added as R${runId}. To undo, delete it under Annotations.`, 'success');
   const missing = r => !r.gt && r.i !== i;
-  const items = reviewItems();
-  const next = items.slice(Math.max(pos, 0)).find(missing) || items.find(missing);
+  const next = reviewItems().slice(Math.max(pos, 0)).find(missing);
   if (next) selectPrediction(next.i);
 }
 
@@ -1757,6 +1774,7 @@ async function acceptPrediction(i) {
   const video = state.currentVideo;
   const pos = reviewItems().findIndex(r => r.i === i);
   reviewBusy = true;
+  cancelLoads();  // otherwise saving waits until they are done
   try {
     const resp = await fetch(`/api/video/${video}/annotations`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(predictionFields(c)),
@@ -3112,10 +3130,14 @@ const CLUSTER_COLORS = [
   '#2dd4bf', '#facc15', '#818cf8', '#fb7185', '#34d399',
 ];
 
+let clusterRequest = null;  // under way
 async function fetchClusterData(params) {
   if (!state.currentVideo) return;
   const p = params || state.clusterParams;
   const video = state.currentVideo, fullFrame = usesFullFrame();
+  const request = JSON.stringify([video, fullFrame, p]);
+  if (request === clusterRequest) return;  // the same data a second time would only drop the selected prediction
+  clusterRequest = request;
   try {
     const resp = await fetch(`/api/cluster/${video}`, {
       method: 'POST',
@@ -3143,6 +3165,8 @@ async function fetchClusterData(params) {
     }
   } catch (e) {
     console.error('Failed to fetch cluster data:', e);
+  } finally {
+    if (clusterRequest === request) clusterRequest = null;
   }
 }
 

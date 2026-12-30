@@ -112,7 +112,7 @@ between GPU and CPU.
 
 ## Reviewing predictions
 
-The **Predictions** tab lists the predicted runs above the confidence slider, most confident first.
+The **Predictions** tab lists the predicted runs above the confidence slider in the order of the video.
 **Only missing ones** hides those already in the ground truth: runs that overlap an annotated run in
 time and are at most 1.5 bee lengths away from it. **Only between first and last label** hides those
 outside of the annotated part of the video. Choose **Whole video** as the source, otherwise the list only
