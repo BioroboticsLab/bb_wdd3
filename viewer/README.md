@@ -65,8 +65,10 @@ anyone who can route to the machine.
 
 ## Main view
 
-Pick a recording from the sidebar. Badges mark whether it is in the **T**rain or **V**alidation
-split, and the number is its ground-truth run count. Recordings that exist at several resolution or
+Pick a recording from the sidebar. Badges mark whether it is in the **T**raining set or the **V**alidation
+set, and the number is its ground-truth run count. **–** marks recordings that are left out
+of both (`drop_clip` in `configs/val_review_notes.csv`, e.g. the tunnel experiments). Type `:val`, `:train` or
+`:excluded` in the search field to list only these. Recordings that exist at several resolution or
 frame rate tiers show one tab per tier — the same footage re-encoded, useful for checking that
 predictions are resolution-invariant.
 

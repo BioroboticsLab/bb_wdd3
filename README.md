@@ -331,12 +331,14 @@ python -m src.eval.ckpt_eval --config_path ckpt/<run>/config.yaml --predictions 
 Reports dance mAP, precision, recall, the errors in position (mm), time and direction, all of it also per lab.
 
 **One evaluation for everything.** Training, this command, the tuning and the Evaluate page of the viewer all call
-[`src/eval/evaluation.py`](src/eval/evaluation.py), so the same checkpoint gets the same score everywhere. Do not put
+[`src/eval/evaluation.py`](src/eval/evaluation.py), so the same checkpoint gets the same score everywhere. The validation set
+is defined in one place too, `split_dataframes` in [`src/data/dataframes.py`](src/data/dataframes.py): the validation loss,
+the scores and the filter `:val` of the viewer use the same videos. Do not put
 decoding, clustering or matching together anywhere else; a test fails if a file does.
 
 | What | Rule |
 |---|---|
-| **Recordings** | the validation recordings of the split, one copy each: native frame rate, width closest to 1000 px. Without those marked `drop_clip` in `configs/val_review_notes.csv`, e.g. the tunnel experiments |
+| **Validation set** | one copy per validation recording of the split: native frame rate, width closest to 1000 px. Without the recordings marked `drop_clip` in `configs/val_review_notes.csv`, e.g. the tunnel experiments. These and the other copies are used for nothing, also not for training |
 | **Labels** | annotation table + label edits of the viewer (`data/annotations/gt_overrides.json`) + `configs/val_review_notes.csv` |
 | **Runs that count** | labelled runs of which the model was shown at least 70 %. Crops are cut around the runs of the annotation table, so runs that were added later can lie outside of them. They count neither as missed nor as false |
 | **Runs deleted in the review** | their time stays in the score, so a prediction there counts as false. Runs marked `ignore_run` in the review notes count neither as missed nor as false |

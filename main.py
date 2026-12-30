@@ -9,7 +9,7 @@ from src.train.train import train, GradAccumState
 #from src.train.train_grad_diagnostic import train
 from src.eval.eval import eval
 import torch.optim as optim
-from torch.utils.data import DataLoader, Subset, random_split
+from torch.utils.data import DataLoader, random_split
 from src.data.dataset import TemporalWaggleCollator, VideoYoloDataset
 from src.data.dataframes import prepare_dataframes
 from src.data.crop_cache import CropCache
@@ -79,9 +79,8 @@ def main(args):
     # comes after the steps above so caps and exclusions only ever see real runs
     train_df = add_uniform_windows(train_df, data, train_videos, config, excluded)
 
-    n_unique_videos = data['video_name'].nunique()
     print(f"Using: {len(train_df)} train / {len(test_df)} test samples (from {full_data_size} total).")
-    print(f"Train videos: {len(train_videos)} | Test videos: {n_unique_videos - len(train_videos)}")
+    print(f"Train videos: {len(train_videos)} | Test videos: {test_df['video_name'].nunique()}")
 
     transforms = T.Compose([
         T.ToPILImage(),
@@ -259,13 +258,9 @@ def main(args):
         pin_memory=True
     )
 
-    # mAP: one copy per validation recording and the reviewed labels, as in ckpt_eval.py and the viewer (src/eval/evaluation.py).
-    # The validation loss stays on all copies.
+    # the reviewed labels, as in ckpt_eval.py and the viewer (src/eval/evaluation.py)
     labels = load_labels(config, test_df)
-    map_rows = [i for i, v in enumerate(test_df['video_name']) if v in labels.runs]
-    map_loader = DataLoader(Subset(test_dataset, map_rows), batch_size=config['val']['batch_size'], collate_fn=collator,
-                            num_workers=config['train']['num_workers'], pin_memory=True)
-    print('\n'.join([f'mAP on {len(map_rows)} windows, {labels}', *labels.notes]))
+    print('\n'.join([f'Validation: {len(test_df)} windows, {labels}', *labels.notes]))
 
     train_dataset.count_categories()
 
@@ -392,9 +387,9 @@ def main(args):
         # which already equals the 0-indexed index of the next epoch to run
         start_epoch = checkpoint['epoch']
         best_score = checkpoint['best_score']
-        if monitor_metric != 'loss' and checkpoint.get('labels') != labels.id:
-            print(f"  best_score {best_score:.4f} was measured with other labels, starting again at 0. The old best.pth is kept as best_before_resume.pth")
-            best_score = 0.0
+        if checkpoint.get('labels') != labels.id:
+            print(f"  best_score {best_score:.4f} was measured with other validation data, starting again. The old best.pth is kept as best_before_resume.pth")
+            best_score = float('inf') if monitor_metric == 'loss' else 0.0
             if os.path.exists(os.path.join(ckpt_dir, 'best.pth')):
                 os.replace(os.path.join(ckpt_dir, 'best.pth'), os.path.join(ckpt_dir, 'best_before_resume.pth'))
         resume_wandb_id = checkpoint.get('wandb_run_id')   # continue the same wandb run
@@ -457,7 +452,7 @@ def main(args):
         dance_metrics = None
 
         if compute_map:
-            windows = predict_crops(model, map_loader, config, device)
+            windows = predict_crops(model, test_loader, config, device)
             dance_wandb_dict = {}
             if config['eval']['dance_level'].get('enabled', True):
                 result = evaluate(windows, labels, config)

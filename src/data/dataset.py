@@ -121,9 +121,10 @@ class VideoYoloDataset(Dataset):
         return len(self.data)
 
     def _crop_origin(self, idx, gt_x, gt_y, original_w, original_h):
-        """Top left corner of the crop. Deterministic: the same idx always gives the same crop."""
+        """Top left corner of the crop. Deterministic: the same idx always gives the same crop. The validation table has a
+        seed per window (split_dataframes)."""
         crop_h, crop_w = self.height, self.width
-        rng = np.random.RandomState(seed=idx)
+        rng = np.random.RandomState(seed=self.data['crop_seed'].iat[idx] if 'crop_seed' in self.data else idx)
         margin_x = int(crop_w * 0.2)
         margin_y = int(crop_h * 0.2)
         max_offset_x = (crop_w // 2) - margin_x
@@ -381,7 +382,7 @@ class VideoYoloDataset(Dataset):
         # ── CROP: compute origin ──
         # (mirrors __getitem__ L142-156 exactly)
         if crop_mode == 'training':
-            rng = np.random.RandomState(seed=idx)
+            rng = np.random.RandomState(seed=row.get('crop_seed', idx))
             margin_x = int(crop_w * 0.2)
             margin_y = int(crop_h * 0.2)
             max_offset_x = (crop_w // 2) - margin_x

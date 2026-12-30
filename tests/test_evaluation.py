@@ -8,9 +8,11 @@ import pandas as pd
 import pytest
 import torch
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
+from src.data import dataframes, dataset, dataset_tempaug
+from src.data.dataframes import parse_name, split_dataframes, validation_videos
 from src.eval import evaluation
-from src.eval.evaluation import (Labels, decode, evaluate, join_windows, load_labels, parse_name, predict_crops, predict_fullframe,
-                                 scored_copies, scored_windows, settings_for)
+from src.eval.evaluation import (Labels, decode, evaluate, join_windows, load_labels, predict_crops, predict_fullframe,
+                                 scored_windows, settings_for)
 from src.utils.dance_eval import px_per_mm
 
 VIDEO, W, H, FPS = 'T1-D1-B5-V1-C_960_540.mp4', 960, 540, 60.0
@@ -107,9 +109,9 @@ def test_no_predictions_and_no_labels():
         evaluate(windows(((0, 0), 100, [A])), Labels({VIDEO: [A], 'B_x_1920_1080.mp4': [A]}), CONFIG, 'fullframe')
 
 
-def test_scored_copy():
+def test_validation_video_is_the_copy_closest_to_1000_px():
     videos = ['a_1920_1080.mp4', 'a_960_540.mp4', 'a_640_360.mp4', 'a_960_540_ds30fps.mp4', 'b_1920_1080_ds15fps.mp4', 'b_3840_2160_ds15fps.mp4']
-    assert scored_copies(videos) == {'a': 'a_960_540.mp4', 'b': 'b_1920_1080_ds15fps.mp4'}
+    assert validation_videos(videos) == ['a_960_540.mp4', 'b_1920_1080_ds15fps.mp4']
     assert parse_name('a_b_960_540_ds30fps.mp4') == ('a_b', 960, '_ds30fps')
 
 
@@ -118,13 +120,37 @@ def table(video, runs):
                               start_frame=s, end_frame=s + 16) for i, x, y, s, e in runs])
 
 
+def test_validation_set_is_defined_by_the_split(tmp_path, monkeypatch):
+    """One copy per recording, none of a recording that was left out. These go nowhere else, and the other crops do not move."""
+    notes, split = tmp_path / 'notes.csv', tmp_path / 'split.csv'
+    notes.write_text('recording,waggle_run_id,action,note\nout,,drop_clip,\nval,1,ignore_run,\n')
+    split.write_text('recording,split\ntrain,train\nout,test\nval,test\n')
+    rows = [(i, 500, 300, 100 * i, 100 * i + 20) for i in (1, 2, 3)]
+    data = pd.concat([table(v, rows) for v in ('out_960_540.mp4', 'train_960_540.mp4', 'val_1920_1080.mp4', 'val_960_540.mp4')], ignore_index=True)
+    config = dict(data=dict(split_file=str(split)))
+    monkeypatch.setattr(dataframes, 'REVIEW_NOTES', str(notes))
+    train, val, train_videos, _ = split_dataframes(config, data, 42)
+    assert set(val.video_name) == {'val_960_540.mp4'} and set(train.video_name) == train_videos == {'train_960_540.mp4'}
+    whole = data[data.video_name != 'train_960_540.mp4'].reset_index(drop=True)  # validation rows if nothing is left out
+    place = lambda t, i: dataset.VideoYoloDataset(t, '')._crop_origin(i, 500, 300, 960, 540)
+    assert [place(val, i) for i in range(3)] == [place(whole, 6 + i) for i in range(3)] != [place(whole, i) for i in range(3)]
+
+
+def test_temporal_jitter_gets_the_same_validation_crops(monkeypatch):
+    frame = np.random.default_rng(0).integers(0, 255, (H, W, 3), dtype=np.uint8)
+    for module in (dataset, dataset_tempaug):
+        monkeypatch.setattr(module, 'load_video_frames', lambda *args, **kwargs: [frame] * 16)
+    val = table(VIDEO, [(i, 500, 300, 0, 16) for i in (1, 2, 3)]).assign(waggle_start_in_window=0, waggle_end_in_window=16, crop_seed=[6, 7, 8])
+    plain, jitter = (d(val, '', is_training=False) for d in (dataset.VideoYoloDataset, dataset_tempaug.VideoYoloDatasetTemporalJitter))
+    assert all(torch.equal(plain[i]['video'], jitter[i]['video']) for i in range(3))
+
+
 def test_labels(tmp_path, monkeypatch):
     notes = tmp_path / 'notes.csv'
-    notes.write_text('recording,waggle_run_id,action,note\nout,,drop_clip,\nrec,3,ignore_run,\nrec,4,delete_run,\nrec,1,keep,\n')
+    notes.write_text('recording,waggle_run_id,action,note\nrec,3,ignore_run,\nrec,4,delete_run,\nrec,1,keep,\n')
     monkeypatch.setattr(evaluation, 'REVIEW_NOTES', str(notes))
     rows = [(i, 100 * i, 50, 100 * i, 100 * i + 20) for i in (1, 2, 3, 4)]
-    t = pd.concat([table('rec_960_540.mp4', rows), table('rec_1920_1080.mp4', [(i, 2 * x, 2 * y, s, e) for i, x, y, s, e in rows]),
-                   table('out_960_540.mp4', rows)])
+    t = table('rec_960_540.mp4', rows)
     # edited in the large copy: run 1 moved, run 2 deleted, run 5 added. The scored copy is half as large
     big = 'rec_1920_1080.mp4'
     edits = dict(added={big: [dict(run_id=5, x=1000, y=400, dir_x=0, dir_y=1, waggle_start=700, waggle_end=720)]},

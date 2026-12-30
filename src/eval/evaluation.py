@@ -17,7 +17,6 @@ import hashlib
 import json
 import os
 import queue
-import re
 import threading
 from collections import deque
 from dataclasses import dataclass, field
@@ -28,6 +27,7 @@ import pandas as pd
 import torch
 import torch.nn.functional as F
 
+from src.data.dataframes import REVIEW_NOTES, build_transforms, parse_name, split_dataframes
 from src.utils.dance_eval import (average_overlapping_predictions, cluster_options, compute_dance_level_metrics,
                                   compute_per_lab_dance_metrics, cross_window_cluster_predictions, deduplicate_gt_dances,
                                   frame_size_mm, labelled_windows, POS_LIMITS_MM)
@@ -36,7 +36,6 @@ from src.utils.eval_utils_fast import (get_eval_metrics_fast, yolo_to_img_space_
 from viewer.gt_overrides import load_overrides, merge_annotations
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-REVIEW_NOTES = os.path.join(ROOT, 'configs', 'val_review_notes.csv')
 BLOCKS = {'crops': 'post_process', 'fullframe': 'post_process_fullframe', 'labelled_span': 'post_process_fullvideo'}
 VIEWS = tuple(BLOCKS)
 SHOWN = 0.7  # share of a run that the windows must show, the strictest temporal IoU limit: with less the run can't be found
@@ -71,23 +70,6 @@ def _rounded(x):
     return round(float(x), 2) if isinstance(x, (float, np.floating)) else x
 
 
-def parse_name(video):
-    """(recording, width, frame rate tag) of a video copy. The tag is empty for the native frame rate."""
-    m = re.match(r'^(.*)_(\d+)_(\d+)((?:_(?:ds)?\d+fps)*)\.mp4$', video)
-    return (m.group(1), int(m.group(2)), m.group(4)) if m else (re.sub(r'\.mp4$', '', video), 0, '')
-
-
-def scored_copies(videos):
-    """{recording: video}. One copy per recording: native frame rate, width closest to 1000 px. The viewer opens this copy first."""
-    def rank(video):
-        _, width, tag = parse_name(video)
-        return tag != '', abs(width - 1000), video
-    copies = {}
-    for video in sorted(videos, key=rank):
-        copies.setdefault(parse_name(video)[0], video)
-    return copies
-
-
 def edits_for(video, edits, notes):
     """The viewer's edits for this copy. An edit is saved for the copy that was open. If this copy has none, those of another
     copy with the same frame rate are used, with the positions scaled."""
@@ -115,8 +97,7 @@ def edits_for(video, edits, notes):
 
 
 def validation_table(config, seed=42):
-    """Annotation rows of the validation videos, with the split that training uses."""
-    from src.data.dataframes import split_dataframes
+    """Annotation rows of the validation set. Which recordings are in it is decided in split_dataframes, as for training."""
     return split_dataframes(config, pd.read_csv(config['data']['annotations']), seed)[1]
 
 
@@ -128,8 +109,8 @@ def label_edits_path(config):
 def load_labels(config, table, edits=None):
     """The runs to score against: annotation table + label edits of the viewer + configs/val_review_notes.csv.
 
-    table: rows of the validation videos. edits: content of the viewer's edit file, None = read the file.
-    Review notes: drop_clip leaves out the recording, delete_run removes a run, ignore_run: neither found nor missed."""
+    table: validation_table(config). edits: content of the viewer's edit file, None = read the file.
+    Review notes: delete_run removes a run, ignore_run: neither found nor missed."""
     if edits is None:
         path = label_edits_path(config)
         if not os.path.exists(path):
@@ -137,13 +118,12 @@ def load_labels(config, table, edits=None):
                                     f'runs, or give its path as data.label_edits in the config.')
         edits = load_overrides(path)
     review = pd.read_csv(REVIEW_NOTES)
-    dropped = set(review.recording[review.action == 'drop_clip'])
     marked = {a: {(r.recording, int(r.waggle_run_id)) for r in review[review.action == a].itertuples()} for a in ('ignore_run', 'delete_run')}
-    copies = {rec: v for rec, v in scored_copies(table.video_name.unique()).items() if rec not in dropped}
-    from_table = deduplicate_gt_dances(table[table.video_name.isin(copies.values())])
+    from_table = deduplicate_gt_dances(table)
 
     labels = Labels({})
-    for recording, video in sorted(copies.items()):
+    for video in sorted(table.video_name.unique()):
+        recording = parse_name(video)[0]
         runs = [dict(run_id=r['waggle_run_id'], x=r['position'][0], y=r['position'][1], dir_x=r['direction'][0], dir_y=r['direction'][1],
                      waggle_start=r['temporal_offsets'][0], waggle_end=r['temporal_offsets'][1]) for r in from_table.get(video, [])]
         labels.runs[video] = []
@@ -194,11 +174,9 @@ def video_fps(path):
 
 
 def crop_dataset(config, table):
-    """The crop windows of an annotation table. The place of a crop depends on the row number, so always pass the whole
-    validation table and select rows afterwards. With the crop cache of the config, as in training, if this machine has it.
+    """The crop windows of an annotation table. With the crop cache of the config, as in training, if this machine has it.
     Crops cut from the videos can lie at slightly different places (up to 0.003 mAP)."""
     from src.data.crop_cache import CropCache
-    from src.data.dataframes import build_transforms
     from src.data.dataset import VideoYoloDataset
     data, model = config['data'], config['model']
     cache = CropCache(data['cache_dir']) if data.get('use_cache') and os.path.isdir(data['cache_dir']) else None

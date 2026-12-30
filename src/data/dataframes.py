@@ -1,9 +1,33 @@
+import os
+import re
+
 import numpy as np
 import pandas as pd
 import torchvision.transforms as T
 from src.utils.data_utils import balance_sample, cap_lab_samples_by_dance
 from src.data.same_video import load_same_video
 from src.utils.video_utils import get_base_video_stem, get_video_category, train_val_split_videos
+
+REVIEW_NOTES = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), 'configs', 'val_review_notes.csv')
+
+
+def parse_name(video):
+    """(recording, width, frame rate tag) of a video copy. The tag is empty for the native frame rate."""
+    m = re.match(r'^(.*)_(\d+)_(\d+)((?:_(?:ds)?\d+fps)*)\.mp4$', video)
+    return (m.group(1), int(m.group(2)), m.group(4)) if m else (re.sub(r'\.mp4$', '', video), 0, '')
+
+
+def validation_videos(videos):
+    """The validation set, chosen from the videos that the split gives to validation: one copy per recording (native frame rate,
+    width closest to 1000 px, the one the viewer opens first), without recordings marked drop_clip in the review notes."""
+    def rank(video):
+        _, width, tag = parse_name(video)
+        return tag != '', abs(width - 1000), video
+    notes, copies = pd.read_csv(REVIEW_NOTES), {}
+    for video in sorted(videos, key=rank):
+        copies.setdefault(parse_name(video)[0], video)
+    dropped = set(notes.recording[notes.action == 'drop_clip'])
+    return sorted(v for recording, v in copies.items() if recording not in dropped)
 
 
 def train_videos_from_file(video_names, path):
@@ -28,7 +52,10 @@ def skip_train_windows(df, path):
 
 def split_dataframes(config, data, seed):
     """Split the annotation table by recording. Returns (train_df, test_df, train_videos, moved_df): moved_df are windows that
-    data.same_video moves from test to training (None without this option)."""
+    data.same_video moves from test to training (None without this option).
+
+    test_df is the validation set, for the loss, the scores and the viewer. It is defined here and nowhere else.
+    Recordings and copies that validation_videos leaves out are used for nothing, they do not go to training."""
     # Stratified video-level split (stem-based to prevent info-leak between variants):
     # All resolution/fps variants of the same source video go to the same split.
     if config['data'].get('split_file'):  # saved split instead of a random one
@@ -52,6 +79,9 @@ def split_dataframes(config, data, seed):
         is_shared = test_df['video_name'].map(get_base_video_stem).isin(shared)
         moved_df, test_df = test_df[is_shared].reset_index(drop=True), test_df[~is_shared].reset_index(drop=True)
         train_videos = set(train_videos) | set(moved_df['video_name'])
+
+    test_df['crop_seed'] = np.arange(len(test_df))  # sets the place of the crop: it stays the same when recordings are left out
+    test_df = test_df[test_df['video_name'].isin(validation_videos(test_df['video_name'].unique()))].reset_index(drop=True)
     return train_df, test_df, train_videos, moved_df
 
 

@@ -11,7 +11,7 @@ import os
 import pickle
 
 import torch
-from torch.utils.data import DataLoader, Subset
+from torch.utils.data import DataLoader
 from tqdm import tqdm
 
 from src.data.dataset import TemporalWaggleCollator
@@ -28,8 +28,7 @@ def predict(config, ckpt_path, table, labels, views):
     predictions = {}
     sources = {source_of(v) for v in views}
     if 'crops' in sources:
-        rows = [i for i, v in enumerate(table.video_name) if v in labels.runs]
-        loader = DataLoader(Subset(crop_dataset(config, table), rows), batch_size=config['eval']['batch_size'],
+        loader = DataLoader(crop_dataset(config, table), batch_size=config['eval']['batch_size'],
                             collate_fn=TemporalWaggleCollator(), num_workers=config['train']['num_workers'])
         predictions['crops'] = predict_crops(model, tqdm(loader, desc='Crops'), config, device)
     if 'fullframe' in sources:

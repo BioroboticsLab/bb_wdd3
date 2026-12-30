@@ -14,7 +14,7 @@
 
 <header>
   <h1><span>🐝</span> Waggle Viewer</h1>
-  <input type="text" id="search-box" placeholder="Search recordings…">
+  <input type="text" id="search-box" placeholder="Search recordings… (:val, :train)" title=":val = validation set, :train = training set, :excluded = left out of both">
   <div class="header-actions">
     <button class="btn" id="btn-random" title="Load random recording (R)">🎲 Random</button>
     <button class="btn" id="btn-annotations" title="Toggle annotations (A)">👁 Annotations</button>
@@ -442,8 +442,7 @@ function getRecSplit(rec) {
 function renderRecordingList(filter = '') {
   const list = $('#rec-list');
   const lowerFilter = filter.toLowerCase();
-  // Support special filters: :train, :val
-  const splitFilter = lowerFilter === ':train' ? 'train' : lowerFilter === ':val' ? 'val' : null;
+  const splitFilter = { ':train': 'train', ':val': 'val', ':excluded': 'excluded' }[lowerFilter.trim()];
   list.innerHTML = state.recordings
     .filter(r => {
       if (splitFilter) return getRecSplit(r) === splitFilter;
@@ -451,9 +450,10 @@ function renderRecordingList(filter = '') {
     })
     .map(r => {
       const split = getRecSplit(r);
-      const badge = split === 'train'
-        ? '<span class="split-badge split-train" title="Training set">T</span>'
-        : '<span class="split-badge split-val" title="Validation set">V</span>';
+      const badge = {
+        train: '<span class="split-badge split-train" title="Training set">T</span>',
+        val: '<span class="split-badge split-val" title="Validation set">V</span>',
+      }[split] || '<span class="split-badge" title="Left out: used neither for training nor for validation (configs/val_review_notes.csv)">–</span>';
       return `
       <div class="rec-item ${r.base_id === state.currentBaseId ? 'selected' : ''}"
            data-base="${r.base_id}">
@@ -489,7 +489,7 @@ async function selectRecording(baseId) {
       ? `${v.width}×${v.height}${v.fps_tag !== '15fps' ? ' ' + v.fps_tag : ''}`
       : v.video_name;
     const cls = v.exists ? 'variant-tab' : 'variant-tab unavailable';
-    const splitCls = v.split === 'train' ? 'split-train-border' : 'split-val-border';
+    const splitCls = { train: 'split-train-border', val: 'split-val-border' }[v.split] || '';
     return `<div class="${cls} ${splitCls}" data-video="${v.video_name}" title="${v.video_name} (${v.split})">${label}</div>`;
   }).join('');
 

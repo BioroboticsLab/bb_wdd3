@@ -291,7 +291,7 @@ print(f"  {len(annotations_df):,} rows, {len(all_video_names)} videos")
 
 # Train/val split of the training (src/data/dataframes.py)
 print("Computing train/val split …")
-from src.data.dataframes import split_dataframes
+from src.data.dataframes import parse_name, split_dataframes
 from src.data.dataset import TemporalWaggleCollator
 from src.eval.evaluation import (BLOCKS, VIEWS, average, crop_dataset, evaluate, find_runs, fullframe_settings, join_windows,
                                  label_edits_path, load_labels, load_model, predict_crops, predict_fullframe, settings_for,
@@ -454,7 +454,7 @@ class PredictionEngine:
         return windows
 
     def _crop_batches(self, video_name, size=8):
-        """Validation videos get the crops of the score: their place depends on the row in the validation table.
+        """Validation videos get the crops of the score: their place is set in the validation table.
         No DataLoader, it hangs in the threads of the server."""
         validation = video_name in val_videos
         if validation not in self._datasets:
@@ -668,15 +668,16 @@ def index():
 def api_recordings():
     """List all base recordings with variants and waggle counts."""
     result = []
+    validation = {parse_name(v)[0] for v in val_videos}
     for base_id in sorted(recording_index):
         rec = recording_index[base_id]
         # Count unique waggle_run_ids across all variants
         run_ids = set(r["run_id"] for r in rec["waggle_runs"].values())
-        # Tag each variant with train/val split
+        # excluded: used neither for training nor for validation
         variants_with_split = []
         for v in rec["variants"]:
             vc = dict(v)
-            vc["split"] = "train" if v["video_name"] in train_videos else "val"
+            vc["split"] = "train" if v["video_name"] in train_videos else "val" if base_id in validation else "excluded"
             variants_with_split.append(vc)
         result.append({
             "base_id": base_id,
