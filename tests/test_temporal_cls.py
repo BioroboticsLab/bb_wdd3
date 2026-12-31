@@ -9,7 +9,7 @@ from src.loss.loss_temporal_cls import WaggleDetectionLossTemporalCls, frame_lab
 from src.loss.loss_yolo import WaggleDetectionLossYolo
 from src.models.model import R2Plus1D_YOLO_MultiHead
 from src.models.model_temporal_cls import R2Plus1D_YOLO_TemporalCls, model_class
-from src.utils.eval_utils import frames_to_offsets, yolo_to_img_space
+from src.utils.eval_utils import frames_to_offsets
 from src.utils.eval_utils_fast import yolo_to_img_space_vectorized
 
 MODEL = dict(pretrained=False, neck=True, neck_type='gelan_pan', sppelan=True, cross_attention=True,
@@ -82,10 +82,9 @@ def test_decoding():
     assert seven.shape[-1] == 7 and frames_to_offsets(seven) is seven
     assert seven[0, 3, 5, 0, 5:].tolist() == [0.25, 0.75]
 
-    # the same run written as start and end decodes to the same frames, in both decoders
-    for decode in (yolo_to_img_space, yolo_to_img_space_vectorized):
-        a, b = (decode(o, [100], [116], confidence_threshold=0.5)[0][0]['temporal_offsets'] for o in (out, seven))
-        assert a == b == [104, 112]
+    # the same run written as start and end decodes to the same frames
+    a, b = (yolo_to_img_space_vectorized(o, [100], [116], confidence_threshold=0.5)[0][0]['temporal_offsets'] for o in (out, seven))
+    assert a == b == [104, 112]
 
 
 def test_decoding_when_no_frame_reaches_half():

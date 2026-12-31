@@ -7,8 +7,7 @@ from torchvision.transforms import ToTensor
 from src.data.video_loader import load_video_frames
 import os
 from src.utils.video_utils import get_video_category
-from src.utils.dance_eval import lab_source
-from src.data.dancers import add_other_dancers, bee_size_group, fade_radius_cells
+from src.data.dancers import add_other_dancers, fade_radius_cells
 from collections import Counter
 
 class TemporalWaggleCollator:
@@ -82,7 +81,7 @@ class VideoYoloDataset(Dataset):
                  augment=None, is_training=True, cache=None, other_dancers=None, fade=None):
 
         # other_dancers: OtherDancers for this dataframe, marks every dancing bee in the crop (None = only the row's own)
-        # fade: dict(bee_fraction={lab: bee length / frame width}, radius_bees, max_cells), adds "fade_radius" to samples
+        # fade: dict(radius_mm, max_cells), adds "fade_radius" to samples
         self.other_dancers = other_dancers
         self.fade = fade
         self.data = dataframe
@@ -122,9 +121,10 @@ class VideoYoloDataset(Dataset):
         return len(self.data)
 
     def _crop_origin(self, idx, gt_x, gt_y, original_w, original_h):
-        """Top left corner of the crop. Deterministic: the same idx always gives the same crop."""
+        """Top left corner of the crop. Deterministic: the same idx always gives the same crop. The validation table has a
+        seed per window (split_dataframes)."""
         crop_h, crop_w = self.height, self.width
-        rng = np.random.RandomState(seed=idx)
+        rng = np.random.RandomState(seed=self.data['crop_seed'].iat[idx] if 'crop_seed' in self.data else idx)
         margin_x = int(crop_w * 0.2)
         margin_y = int(crop_h * 0.2)
         max_offset_x = (crop_w // 2) - margin_x
@@ -329,6 +329,7 @@ class VideoYoloDataset(Dataset):
                 "start_frame": start_frame,
                 "end_frame": end_frame,
                 "res": (original_h, original_w),
+                "origin": (x_min, y_min),  # top left corner of the crop in the frame
                 "agmented": 1 if self.augment else 0,
                 "augmentation": aug_info if self.augment else None,
                 "original_coords": (row.get('x1', 0.0), row.get('y1', 0.0)),
@@ -336,7 +337,7 @@ class VideoYoloDataset(Dataset):
             }
         }
         if self.fade is not None:
-            sample["fade_radius"] = fade_radius_cells(bee_size_group(video_name, lab_source(video_name)), original_w, aug_scale,
+            sample["fade_radius"] = fade_radius_cells(video_name, original_w, aug_scale,
                                                       self.width / self.grid_size, **self.fade)
         return sample
 
@@ -381,7 +382,7 @@ class VideoYoloDataset(Dataset):
         # ── CROP: compute origin ──
         # (mirrors __getitem__ L142-156 exactly)
         if crop_mode == 'training':
-            rng = np.random.RandomState(seed=idx)
+            rng = np.random.RandomState(seed=row.get('crop_seed', idx))
             margin_x = int(crop_w * 0.2)
             margin_y = int(crop_h * 0.2)
             max_offset_x = (crop_w // 2) - margin_x

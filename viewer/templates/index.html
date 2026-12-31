@@ -14,27 +14,31 @@
 
 <header>
   <h1><span>🐝</span> Waggle Viewer</h1>
-  <input type="text" id="search-box" placeholder="Search recordings…">
+  <input type="text" id="search-box" placeholder="Search recordings… (:val, :train)" title=":val = validation set, :train = training set, :excluded = left out of both">
   <div class="header-actions">
     <button class="btn" id="btn-random" title="Load random recording (R)">🎲 Random</button>
     <button class="btn" id="btn-annotations" title="Toggle annotations (A)">👁 Annotations</button>
     <button class="btn" id="btn-predictions" title="Toggle predictions (P)">🔮 Predictions</button>
     <div class="pred-controls" id="pred-controls" style="display:none;">
+      <select class="pred-mode-select" id="pred-source-select" title="What the model gets to see">
+        <option value="crops" selected>Crops at annotations</option>
+        <option value="fullframe">Whole video</option>
+      </select>
       <select class="pred-mode-select" id="pred-mode-select" title="Prediction view mode">
         <option value="raw">Raw (decoded)</option>
         <option value="averaged" selected>Averaged</option>
-        <option value="clustered">🔗 Clustered</option>
+        <option value="clustered">🔗 Runs (clustered)</option>
       </select>
       <div class="pred-conf-group">
         <input type="range" class="pred-conf-slider" id="pred-conf-slider"
-               min="0" max="1" step="0.05" value="0.5" title="Confidence threshold">
-        <span class="pred-conf-label" id="pred-conf-label">≥ 50%</span>
+               min="0" max="1" step="0.05" value="0.3" title="Confidence threshold">
+        <span class="pred-conf-label" id="pred-conf-label">≥ 30%</span>
       </div>
       <span class="ckpt-badge" id="ckpt-badge"></span>
       <button class="btn device-toggle" id="btn-device" title="Toggle inference device (GPU ↔ CPU)" style="display:none;">⚡ GPU</button>
       <span class="pred-loading" id="pred-loading" style="display:none;">⏳ Computing...</span>
     </div>
-    <button class="btn" id="btn-zoom" title="Cycle zoom: 1× → 2× → 4× → 8× (Z)">🔍 1×</button>
+    <button class="btn" id="btn-zoom" title="Cycle zoom: 1× → 2× → 4× → 8× (Z). Trackpad: pinch to zoom, two fingers to move">🔍 1×</button>
     <button class="btn" id="btn-eval" title="Open evaluation dashboard" onclick="window.open('/eval', '_blank')" style="background:rgba(34,197,94,0.1);border-color:rgba(34,197,94,0.3);color:#22c55e;">📊 Evaluate</button>
   </div>
 </header>
@@ -101,6 +105,7 @@
   <aside id="right-panel">
     <div class="rp-tabs">
       <button class="rp-tab active" data-pane="annotations">📋 Annotations</button>
+      <button class="rp-tab" data-pane="review">🔮 Predictions</button>
       <button class="rp-tab" data-pane="inspector">🔬 Inspector</button>
       <button class="rp-tab" data-pane="modelview">🤖 Model</button>
     </div>
@@ -116,6 +121,25 @@
         <div id="ann-editor-container"></div>
         <div class="ann-tip" id="ann-tip">
           Click a run to jump to it. Use <kbd>N</kbd> to add new, <kbd>Delete</kbd> to remove selected.
+        </div>
+      </div>
+
+      <!-- ─── Predictions Pane: look at predicted runs, accept missing ones into the ground truth ─── -->
+      <div class="rp-pane" id="pane-review">
+        <div class="ann-header">
+          <span class="ann-count" id="rev-count"></span>
+          <label class="rev-filter"><input type="checkbox" id="rev-missing" checked> Only missing ones</label>
+          <label class="rev-filter"><input type="checkbox" id="rev-span" checked> Only between first and last label</label>
+        </div>
+        <div class="rev-note" id="rev-note"></div>
+        <div class="ann-list" id="rev-list"></div>
+        <div class="ann-status" id="rev-status"></div>
+        <div class="ann-tip">
+          The ring is yellow while the bee waggles, dashed for predictions and solid for annotations.
+          <kbd>↓</kbd> <kbd>↑</kbd> next / previous, <kbd>Space</kbd> play in a loop, <kbd>Enter</kbd> accept into the
+          ground truth, <kbd>P</kbd> hide markers, <kbd>Esc</kbd> deselect. Wrong angle? Drag on the video in the
+          waggle direction, then <kbd>Enter</kbd>. <kbd>E</kbd> opens all fields. Pinch or double-click the
+          video to zoom in anywhere, move it with two fingers.
         </div>
       </div>
 
@@ -174,22 +198,22 @@
                   Spatial ε <span class="cluster-slider-val" id="cl-spatial-val">30</span> ref-px
                 </label>
                 <input type="range" class="cluster-slider" id="cl-spatial"
-                       min="5" max="200" step="1" value="30">
+                       min="5" max="200" step="0.1" value="30">
                 <span style="font-size:9px;color:var(--text-muted);margin-top:1px;">at 1000px ref width</span>
               </div>
               <div class="cluster-slider-group">
                 <label class="cluster-slider-label">
-                  Temporal ε <span class="cluster-slider-val" id="cl-temporal-val">300</span> ms
+                  <span id="cl-temporal-name">Temporal ε</span> <span class="cluster-slider-val" id="cl-temporal-val">300</span> ms
                 </label>
                 <input type="range" class="cluster-slider" id="cl-temporal"
-                       min="50" max="5000" step="50" value="300">
+                       min="0" max="5000" step="1" value="300">
               </div>
               <div class="cluster-slider-group">
                 <label class="cluster-slider-label">
                   Min confidence <span class="cluster-slider-val" id="cl-conf-val">0.00</span>
                 </label>
                 <input type="range" class="cluster-slider" id="cl-conf"
-                       min="0" max="1" step="0.01" value="0">
+                       min="0" max="1" step="0.0005" value="0">
               </div>
               <div class="cluster-slider-group">
                 <label class="cluster-slider-label">
@@ -208,12 +232,12 @@
                 <span style="font-size:9px;color:var(--text-muted);margin-top:1px;">0 = disabled · angular separation for clustering</span>
               </div>
               <div class="cluster-slider-group">
-                <label class="cluster-slider-label" title="Use a per-lab bee-length-relative spatial threshold (N x measured bee size) instead of the fixed Spatial ε above">
-                  <input type="checkbox" id="cl-bee-aware"> Bee-size aware
+                <label class="cluster-slider-label" title="Merge radius in mm on the comb, with the scale measured in each recording, instead of the fixed Spatial ε above">
+                  <input type="checkbox" id="cl-bee-aware"> Radius in mm
                 </label>
                 <input type="range" class="cluster-slider" id="cl-bee-n"
-                       min="0.1" max="20" step="0.1" value="0.5" disabled>
-                <span style="font-size:9px;color:var(--text-muted);margin-top:1px;">N = <span class="cluster-slider-val" id="cl-bee-n-val">0.5</span> bee-lengths apart still counts as the same dance</span>
+                       min="1" max="200" step="0.1" value="5.3" disabled>
+                <span style="font-size:9px;color:var(--text-muted);margin-top:1px;"><span class="cluster-slider-val" id="cl-bee-n-val">5.3</span> mm apart on the comb still counts as the same dance</span>
               </div>
               <div class="cluster-action-row">
                 <button class="cluster-apply-btn" id="cl-apply" title="Re-run clustering with current parameters">🔄 Apply</button>
@@ -280,11 +304,11 @@ const state = {
   showAnnotations: true,
   showPredictions: false,
   predictionMode: 'averaged', // 'raw', 'averaged', or 'clustered'
-  predConfThreshold: 0.5, // confidence threshold for display
+  predConfThreshold: 0.3, // confidence threshold for display
   predictions: null,      // { raw: [...], averaged: [...] }
-  predictionsLoading: false,
+  predictionsLoading: null, // video whose predictions are being loaded
   clusterData: null,      // { raw, consolidated, n_clusters, n_noise, params }
-  clusterParams: { spatial_threshold: 30, temporal_threshold_ms: 300, confidence_threshold: 0.0, min_samples: 1, direction_threshold_deg: 30, mode: 'median', bee_size_multiplier: null },
+  clusterParams: { spatial_threshold: 30, temporal_threshold_ms: 300, confidence_threshold: 0.0, min_samples: 1, direction_threshold_deg: 30, mode: 'median', cluster_radius_mm: null },
   checkpointInfo: null,
   showModelView: false,
   showPipeline: false,
@@ -294,15 +318,20 @@ const state = {
   pipelineCache: {},
   isPlaying: false,
   playbackSpeed: 1.0,
-  zoomLevel: 1,           // 1, 2, 4, or 8
+  zoomLevel: 1,           // 1 to 16, ZOOM_LEVELS are the steps of the button
   focusedRunIdx: -1,      // which waggle run to center on (-1 = auto)
-  frameCache: new Map(),  // frame_idx → Image (loaded)
-  pendingLoads: new Set(), // frame indices currently loading
+  reviewIdx: -1,          // selected prediction, index in clusterData.consolidated (-1 = none)
+  zoomTarget: null,       // {x, y} to center on, set by a double-click or on the trackpad
+  beeLength: 0,           // length of a bee in pixels of the current video
+  frameCache: new Map(),  // frame URL → Image (loaded)
+  pendingLoads: new Map(), // frame URL → Image (still loading)
   playTimerId: null,
   modelViewSeed: 42,
   showAugmented: false,
   lastModelView: null,    // cached model view response
   // External video inference
+  predSource: 'crops',     // 'crops' (windows at the annotations) or 'fullframe' (whole video)
+  postProcess: {},         // config blocks: post_process, post_process_fullvideo
   isExternalVideo: false,  // true when viewing an external (unannotated) video
   externalVideos: [],      // [{video_name, width, height, ...}]
   inferenceRunning: false, // true while inference is in progress
@@ -384,6 +413,7 @@ function openRightPanel(paneName) {
   // Update state flags
   state.showModelView = (paneName === 'modelview');
   state.showPipeline = (paneName === 'inspector');
+  if (paneName === 'review') openReview();
 }
 
 function closeRightPanel() {
@@ -414,8 +444,7 @@ function getRecSplit(rec) {
 function renderRecordingList(filter = '') {
   const list = $('#rec-list');
   const lowerFilter = filter.toLowerCase();
-  // Support special filters: :train, :val
-  const splitFilter = lowerFilter === ':train' ? 'train' : lowerFilter === ':val' ? 'val' : null;
+  const splitFilter = { ':train': 'train', ':val': 'val', ':excluded': 'excluded' }[lowerFilter.trim()];
   list.innerHTML = state.recordings
     .filter(r => {
       if (splitFilter) return getRecSplit(r) === splitFilter;
@@ -423,9 +452,10 @@ function renderRecordingList(filter = '') {
     })
     .map(r => {
       const split = getRecSplit(r);
-      const badge = split === 'train'
-        ? '<span class="split-badge split-train" title="Training set">T</span>'
-        : '<span class="split-badge split-val" title="Validation set">V</span>';
+      const badge = {
+        train: '<span class="split-badge split-train" title="Training set">T</span>',
+        val: '<span class="split-badge split-val" title="Validation set">V</span>',
+      }[split] || '<span class="split-badge" title="Left out: used neither for training nor for validation (configs/val_review_notes.csv)">–</span>';
       return `
       <div class="rec-item ${r.base_id === state.currentBaseId ? 'selected' : ''}"
            data-base="${r.base_id}">
@@ -461,7 +491,7 @@ async function selectRecording(baseId) {
       ? `${v.width}×${v.height}${v.fps_tag !== '15fps' ? ' ' + v.fps_tag : ''}`
       : v.video_name;
     const cls = v.exists ? 'variant-tab' : 'variant-tab unavailable';
-    const splitCls = v.split === 'train' ? 'split-train-border' : 'split-val-border';
+    const splitCls = { train: 'split-train-border', val: 'split-val-border' }[v.split] || '';
     return `<div class="${cls} ${splitCls}" data-video="${v.video_name}" title="${v.video_name} (${v.split})">${label}</div>`;
   }).join('');
 
@@ -469,21 +499,29 @@ async function selectRecording(baseId) {
     el.addEventListener('click', () => selectVideo(el.dataset.video));
   });
 
-  // Auto-select first available variant
-  const first = rec.variants.find(v => v.exists);
+  // Auto-select the native frame rate copy with a width closest to 1000 (the tier used for evaluation)
+  const rank = v => (v.fps_tag === 'native' ? 0 : 1e6) + Math.abs((v.width || 0) - 1000);
+  const first = rec.variants.filter(v => v.exists).sort((a, b) => rank(a) - rank(b))[0];
   if (first) selectVideo(first.video_name);
 }
 
 // ==========================================================================
 //  Select video → load info + annotations + frame
 // ==========================================================================
+const usesFullFrame = () => state.isExternalVideo || state.predSource === 'fullframe';
+
 async function selectVideo(videoName, isExternal = false) {
   stopPlayback();
   state.currentVideo = videoName;
+  const wasFullFrame = usesFullFrame();
   state.isExternalVideo = isExternal;
+  if (usesFullFrame() !== wasFullFrame) syncClusterParams();
   state.frameCache.clear();
-  state.pendingLoads.clear();
-  state.focusedRunIdx = -1; // reset zoom focus
+  shown = null;
+  cancelLoads();
+  state.focusedRunIdx = annSelectedIdx = -1; // reset zoom focus and selection
+  state.zoomTarget = null;
+  if (annEditMode) cancelAnnotation(); // its position and frames belong to the previous video
 
   // Highlight active tab
   document.querySelectorAll('.variant-tab').forEach(el => {
@@ -494,26 +532,31 @@ async function selectVideo(videoName, isExternal = false) {
   $('#empty-state').style.display = 'none';
 
   // Reset predictions for new video
-  state.predictions = null;
-  state.clusterData = null;
+  state.predictions = state.predictionsLoading = null;
+  setClusterData(null);
 
   try {
     const [info, annotations] = await Promise.all([
       api(`/api/video/${videoName}/info`),
       api(`/api/video/${videoName}/annotations`),
     ]);
+    if (videoName !== state.currentVideo) return;  // another video was selected meanwhile
 
     state.totalFrames = info.total_frames;
     state.videoWidth = info.width;
     state.videoHeight = info.height;
     state.videoFps = info.fps || 15;
+    state.beeLength = info.bee_length_px;
     state.annotations = annotations;
 
     // Native (highest) resolution for this recording, so marker sizes can
     // be scaled consistently across resolution tiers (see getSizeScale).
     const rec = !isExternal && state.recordings.find(r => r.base_id === state.currentBaseId);
-    const widths = rec ? rec.variants.map(v => v.width).filter(Boolean) : [];
+    const variants = rec ? rec.variants : [], widths = variants.map(v => v.width).filter(Boolean);
     state.nativeWidth = widths.length ? Math.max(...widths) : state.videoWidth;
+    // The copy that zoomed frames are cut from: see sharpest_copy on the server
+    const fpsTag = variants.find(v => v.video_name === videoName)?.fps_tag;
+    state.cutWidth = Math.max(state.videoWidth, ...variants.filter(v => v.exists && v.fps_tag === fpsTag).map(v => v.width || 0));
 
     // Size canvas to fill container at correct aspect ratio
     resizeCanvas();
@@ -533,7 +576,7 @@ async function selectVideo(videoName, isExternal = false) {
     prefetchAround(state.currentFrame);
 
     // Auto-fetch predictions if toggle is on (only for annotated videos)
-    if (state.showPredictions && !state.isExternalVideo) {
+    if (state.showPredictions && !state.predictions && !usesFullFrame()) {
       fetchPredictions().then(() => {
         if (state.currentVideo) loadAndRenderFrame(state.currentFrame);
         renderTimeline();
@@ -543,24 +586,7 @@ async function selectVideo(videoName, isExternal = false) {
     // Show/hide inference controls for external videos  
     updateInferControls();
 
-    // If external video has cached results, load them automatically
-    if (state.isExternalVideo) {
-      try {
-        const cached = await fetch(`/api/infer/${videoName}/results`);
-        if (cached.ok) {
-          const data = await cached.json();
-          state.predictions = { raw: data.raw, averaged: data.averaged };
-          state.showPredictions = true;
-          state.checkpointInfo = data.checkpoint;
-          $('#btn-predictions').classList.add('active');
-          $('#pred-controls').style.display = 'flex';
-          updateCheckpointBadge();
-          loadAndRenderFrame(state.currentFrame);
-          renderTimeline();
-          console.log(`Loaded cached inference: ${data.raw.length} raw, ${data.averaged.length} averaged`);
-        }
-      } catch (e) { /* no cached results yet */ }
-    }
+    if (usesFullFrame()) await loadFullFrameResults();
 
     // Auto-refresh pipeline inspector if open
     if (state.showPipeline) {
@@ -576,39 +602,79 @@ async function selectVideo(videoName, isExternal = false) {
 // ==========================================================================
 //  Frame loading & rendering
 // ==========================================================================
-function loadFrameImage(frameIdx) {
+const wholeFrameUrl = (frameIdx) => `/api/frame/${state.currentVideo}/${frameIdx}`;
+
+// From 2x on, only the visible part is loaded, in the sharpest resolution there is
+function frameUrl(frameIdx, center) {
+  const url = wholeFrameUrl(frameIdx);
+  if (state.zoomLevel < 2) return url;
+  const view = getViewport(frameIdx, center);
+  return `${url}?view=${(view.x / state.videoWidth).toFixed(5)},${(view.y / state.videoHeight).toFixed(5)},${state.zoomLevel}`;
+}
+
+// Part of the video an image shows, in video pixels: x, y, width, height. The server cuts it at whole pixels
+function imagePart(img) {
+  const view = img.src.split('?view=')[1];
+  if (!view) return [0, 0, state.videoWidth, state.videoHeight];
+  const [left, top] = view.split(','), px = state.videoWidth / state.cutWidth;
+  return [Math.round(left * state.cutWidth) * px, Math.round(top * state.videoHeight / px) * px, img.naturalWidth * px, img.naturalHeight * px];
+}
+
+// The loaded whole frame nearest in time. It shows what lies around the loaded part while the view is moved
+function backdrop(frameIdx) {
+  const start = wholeFrameUrl('');
+  let nearest = null, distance = Infinity;
+  for (const [url, img] of state.frameCache) {
+    const d = url.startsWith(start) && !url.includes('?') ? Math.abs(url.slice(start.length) - frameIdx) : Infinity;
+    if (d < distance) [nearest, distance] = [img, d];
+  }
+  return nearest;
+}
+
+// After a jump the frames still loading for the old place, or queued before the new one, only block the connection
+function cancelLoads() {
+  for (const img of [...state.pendingLoads.values()].reverse()) {  // the waiting ones first, else each freed connection sends the next one
+    img.onload = img.onerror = null;
+    img.src = '';
+  }
+  state.pendingLoads.clear();
+}
+
+function loadFrameImage(url) {
   return new Promise((resolve, reject) => {
-    if (state.frameCache.has(frameIdx)) {
-      resolve(state.frameCache.get(frameIdx));
+    if (state.frameCache.has(url)) {
+      resolve(state.frameCache.get(url));
       return;
     }
-    if (state.pendingLoads.has(frameIdx)) {
+    if (state.pendingLoads.has(url)) {
       // Wait for existing load
       const check = () => {
-        if (state.frameCache.has(frameIdx)) resolve(state.frameCache.get(frameIdx));
+        if (state.frameCache.has(url)) resolve(state.frameCache.get(url));
+        else if (!state.pendingLoads.has(url)) reject(new Error(`Failed to load ${url}`));
         else setTimeout(check, 20);
       };
       check();
       return;
     }
 
-    state.pendingLoads.add(frameIdx);
     const img = new Image();
+    state.pendingLoads.set(url, img);
     img.onload = () => {
-      state.frameCache.set(frameIdx, img);
-      state.pendingLoads.delete(frameIdx);
+      state.frameCache.set(url, img);
+      state.pendingLoads.delete(url);
       // Evict old cache entries
-      if (state.frameCache.size > 200) {
+      if (state.frameCache.size > 400) {
         const first = state.frameCache.keys().next().value;
         state.frameCache.delete(first);
       }
       resolve(img);
+      if (!state.pendingLoads.size) preloadReview();
     };
     img.onerror = () => {
-      state.pendingLoads.delete(frameIdx);
-      reject(new Error(`Failed to load frame ${frameIdx}`));
+      state.pendingLoads.delete(url);
+      reject(new Error(`Failed to load ${url}`));
     };
-    img.src = `/api/frame/${state.currentVideo}/${frameIdx}`;
+    img.src = url;
   });
 }
 
@@ -616,11 +682,16 @@ async function loadAndRenderFrame(frameIdx) {
   if (!state.currentVideo) return;
   const idx = Math.max(0, Math.min(frameIdx, state.totalFrames - 1));
   state.currentFrame = idx;
+  const url = frameUrl(idx);
+  const queued = [...state.pendingLoads.keys()].indexOf(url);
+  if (!state.frameCache.has(url) && (queued < 0 || (queued > PREFETCH_AHEAD && !state.isPlaying))) cancelLoads();
 
   try {
-    const img = await loadFrameImage(idx);
+    const img = await loadFrameImage(url);
+    if (url !== frameUrl(idx)) return;  // the video or the visible part changed meanwhile
     renderFrameOnCanvas(img, idx);
   } catch (err) {
+    if (gesturing() || url !== frameUrl(state.currentFrame)) return;  // cancelled, another frame is on its way
     // Draw error state
     ctx.fillStyle = '#1a1a2e';
     ctx.fillRect(0, 0, canvas.width, canvas.height);
@@ -637,8 +708,12 @@ async function loadAndRenderFrame(frameIdx) {
 
 function getZoomCenter(frameIdx) {
   // Find the best bee position to center on:
-  // Priority: active waggle > focused run > nearest ghost > first run > frame center
+  // Priority: double-click or trackpad > selected prediction > focused run > active waggle > nearest ghost > first run > frame center
   const pad = Math.round(state.videoFps);
+
+  if (state.zoomTarget) return state.zoomTarget;
+  const pred = selectedPrediction();
+  if (pred) return { x: pred.position[0], y: pred.position[1] };
 
   // If user has focused a specific run, use it
   if (state.focusedRunIdx >= 0 && state.focusedRunIdx < state.annotations.length) {
@@ -671,52 +746,63 @@ function getZoomCenter(frameIdx) {
   return { x: state.videoWidth / 2, y: state.videoHeight / 2 };
 }
 
-function renderFrameOnCanvas(img, frameIdx) {
-  const Z = state.zoomLevel;
-  const vw = state.videoWidth;
-  const vh = state.videoHeight;
+// Part of the video that is visible at the current zoom, in video pixels
+function getViewport(frameIdx, center = getZoomCenter(frameIdx)) {
+  const w = state.videoWidth / state.zoomLevel;
+  const h = state.videoHeight / state.zoomLevel;
+  // Clamp so we don't go outside the video
+  return {
+    x: Math.max(0, Math.min(center.x - w / 2, state.videoWidth - w)),
+    y: Math.max(0, Math.min(center.y - h / 2, state.videoHeight - h)),
+    w, h,
+  };
+}
+
+// What the canvas shows. While a new zoom level or position loads, this is still the previous picture
+let shown = null; // { img, frameIdx, view }
+
+// Mouse position on the canvas → video pixels
+function mouseToVideo(e) {
+  const rect = canvas.getBoundingClientRect();
+  const view = shown?.view || getViewport(state.currentFrame);
+  return {
+    x: view.x + (e.clientX - rect.left) / rect.width * view.w,
+    y: view.y + (e.clientY - rect.top) / rect.height * view.h,
+  };
+}
+
+function renderFrameOnCanvas(img, frameIdx, view = getViewport(frameIdx)) {
+  shown = { img, frameIdx, view };
+  const Z = state.videoWidth / view.w;
   const cw = canvas.width;
   const ch = canvas.height;
-
-  // Scale factor: maps video coordinates → canvas pixels
-  const scaleX = cw / vw;
-  const scaleY = ch / vh;
 
   ctx.save();
   ctx.clearRect(0, 0, cw, ch);
 
-  // Transform: video coords → canvas coords, then apply zoom
-  if (Z > 1) {
-    const center = getZoomCenter(frameIdx);
-    // Viewport size in video coords
-    const viewW = vw / Z;
-    const viewH = vh / Z;
+  // Transform: visible part of the video → whole canvas
+  ctx.scale(cw / view.w, ch / view.h);
+  ctx.translate(-view.x, -view.y);
 
-    // Clamp so we don't go outside the video
-    let ox = center.x - viewW / 2;
-    let oy = center.y - viewH / 2;
-    ox = Math.max(0, Math.min(ox, vw - viewW));
-    oy = Math.max(0, Math.min(oy, vh - viewH));
-
-    // Scale video→canvas, then zoom and translate in video space
-    ctx.scale(scaleX * Z, scaleY * Z);
-    ctx.translate(-ox, -oy);
-  } else {
-    // 1× zoom: just scale video to fill canvas
-    ctx.scale(scaleX, scaleY);
+  // Draw image in video coordinates. While the view is moved, it may not fill it: around it the backdrop, darker
+  const back = backdrop(frameIdx);
+  if (back && back !== img) {
+    ctx.globalAlpha = 0.5;
+    ctx.drawImage(back, 0, 0, state.videoWidth, state.videoHeight);
+    ctx.globalAlpha = 1;
   }
+  ctx.drawImage(img, ...imagePart(img));
 
-  // Draw image in video coordinates (0,0 to vw,vh)
-  ctx.drawImage(img, 0, 0, vw, vh);
-
+  const selected = selectedRun();
   if (state.showAnnotations) {
-    const gtStyle = state.showPredictions ? 'background' : 'normal';
-    drawAnnotations(ctx, frameIdx, Z, gtStyle);
+    state.annotations.forEach((run, i) => {
+      if (run.run_id !== selected?.run_id) drawRun(ctx, frameIdx, { ...run, label: `R${run.run_id}`, color: RUN_COLORS[i % RUN_COLORS.length] });
+    });
   }
 
   // Draw predictions overlay
   if (state.showPredictions && state.predictions) {
-    drawPredictions(ctx, frameIdx, Z);
+    drawPredictions(ctx, frameIdx, Z, selected);
   }
 
   // Draw crop box if model view is open
@@ -724,18 +810,20 @@ function renderFrameOnCanvas(img, frameIdx) {
     drawCropBox(ctx, state.lastModelView.crop, Z);
   }
 
+  if (selected) drawRun(ctx, frameIdx, selected, true);
   ctx.restore();
 
   // Zoom indicator overlay (drawn outside the transform, in canvas coords)
   if (Z > 1) {
     ctx.save();
     ctx.fillStyle = 'rgba(0,0,0,0.55)';
+    ctx.beginPath();
     ctx.roundRect(cw - 70, 10, 60, 28, 6);
     ctx.fill();
     ctx.fillStyle = '#fff';
     ctx.font = 'bold 14px Inter';
     ctx.textAlign = 'center';
-    ctx.fillText(`${Z}×`, cw - 40, 30);
+    ctx.fillText(`${+Z.toFixed(1)}×`, cw - 40, 30);
     ctx.restore();
   }
 }
@@ -756,108 +844,75 @@ function getSizeScale(zoomLevel) {
   return getResScale() / zoomLevel;
 }
 
-function drawAnnotations(ctx, frameIdx, zoomLevel, style = 'normal') {
-  const pad = Math.round(state.videoFps);
-  const resScale = getResScale();
-  const s = getSizeScale(zoomLevel);
-  const isBg = style === 'background';
+const WAGGLE_COLOR = '#facc15';  // same as --waggle in viewer.css
+const EDIT_COLOR = '#22d3ee';
+const isWaggling = (run, frameIdx = state.currentFrame) => frameIdx >= run.waggle_start && frameIdx <= run.waggle_end;
 
-  for (let i = 0; i < state.annotations.length; i++) {
-    const run = state.annotations[i];
-    const color = RUN_COLORS[i % RUN_COLORS.length];
-    const { waggle_start, waggle_end, x, y, dir_x, dir_y, run_id } = run;
+// Marks an annotated or predicted run. A yellow ring around the bee, with arrow and label, means that it waggles in this frame.
+// Up to 1 s before and after that there is a faint dot. The selected run always has ring, arrow and label, its ring is white
+// while the bee does not waggle. Predicted runs have a dashed ring.
+function drawRun(ctx, frameIdx, run, selected = false) {
+  const { x, y, dir_x, dir_y, label, predicted } = run;
+  const pad = Math.round(state.videoFps), waggling = isWaggling(run, frameIdx), full = selected || waggling;
+  if (isNaN(x) || isNaN(y)) return;
+  if (!selected && (frameIdx < run.waggle_start - pad || frameIdx > run.waggle_end + pad)) return;
+  const px = screenPx();
+  const color = !selected ? run.color : annEditMode ? EDIT_COLOR : '#fff';
+  const stroke = (style, width) => {  // with a dark edge, to stand out from the bees
+    for (const [c, w, alpha] of [['#000', width + 2.5, 0.5], [style, width, 1]]) {
+      [ctx.strokeStyle, ctx.lineWidth, ctx.globalAlpha] = [c, w * px, alpha];
+      ctx.stroke();
+    }
+  };
+  ctx.save();
+  ctx.lineCap = 'round';
 
-    const isActive = frameIdx >= waggle_start && frameIdx <= waggle_end;
-    const isGhostBefore = !isActive && frameIdx >= (waggle_start - pad) && frameIdx < waggle_start;
-    const isGhostAfter = !isActive && frameIdx > waggle_end && frameIdx <= (waggle_end + pad);
-    const isGhost = isGhostBefore || isGhostAfter;
-
-    if (!isActive && !isGhost) continue;
-
-    // When predictions are active, GT becomes semi-transparent background
-    const baseAlpha = isBg ? 0.4 : 1.0;
-    const alpha = isActive ? baseAlpha : (isBg ? 0.15 : 0.25);
-
-    // Thicker dots/lines in background mode to visually distinguish
-    const dotScale = isBg ? 1.4 : 1.0;
-    const lineScale = isBg ? 1.6 : 1.0;
-    const dotR = isActive
-      ? Math.max(8 * s * dotScale, 3 * resScale)
-      : Math.max(6 * s * dotScale, 2 * resScale);
-
-    // Position dot
-    ctx.globalAlpha = alpha;
+  if (full) {
+    const r = Math.max(ringRadius(), 14 * px);
     ctx.beginPath();
-    ctx.arc(x, y, dotR, 0, Math.PI * 2);
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    if (predicted) ctx.setLineDash([9 * px, 9 * px]);
+    stroke(waggling ? WAGGLE_COLOR : '#fff', waggling && selected ? 4 : 1.5);
+    ctx.setLineDash([]);
+
+    const tip = arrowTip(run);
+    if (tip) {
+      const angle = Math.atan2(dir_y, dir_x), tail = selected ? 0.5 : 0;  // to line the arrow up with the body
+      ctx.beginPath();
+      ctx.moveTo(x - (tip.x - x) * tail, y - (tip.y - y) * tail);
+      ctx.lineTo(tip.x, tip.y);
+      for (const side of [-0.45, 0.45]) {
+        ctx.moveTo(tip.x, tip.y);
+        ctx.lineTo(tip.x - 12 * px * Math.cos(angle + side), tip.y - 12 * px * Math.sin(angle + side));
+      }
+      stroke(color, 2);
+    }
+
+    // The label is outside of the ring, so that it does not cover the bee: annotated runs at the top, predicted ones at the bottom
+    const lx = x + 0.75 * r + 6 * px, ly = y + (predicted ? 0.75 * r + 10 * px : -0.75 * r);
+    ctx.font = `bold ${12 * px}px Inter`;
+    ctx.textAlign = 'left';
+    ctx.globalAlpha = 0.75;
+    ctx.fillStyle = '#000';
+    ctx.fillRect(lx - 4 * px, ly - 12 * px, ctx.measureText(label).width + 8 * px, 16 * px);
+    ctx.globalAlpha = 1;
     ctx.fillStyle = color;
-    ctx.fill();
-    if (isActive) {
-      ctx.strokeStyle = '#fff';
-      ctx.lineWidth = Math.max(2.5 * s * lineScale, 0.5 * resScale);
-      ctx.stroke();
-    }
-
-    // Direction arrow
-    if (isActive) {
-      const arrowLen = Math.max(45 * s, 12 * resScale);
-      const endX = x + dir_x * arrowLen;
-      const endY = y + dir_y * arrowLen;
-
-      ctx.beginPath();
-      ctx.moveTo(x, y);
-      ctx.lineTo(endX, endY);
-      ctx.strokeStyle = color;
-      ctx.lineWidth = Math.max(3.5 * s * lineScale, 1 * resScale);
-      ctx.stroke();
-
-      // Arrowhead
-      const headLen = Math.max(10 * s, 4 * resScale);
-      const angle = Math.atan2(dir_y, dir_x);
-      ctx.beginPath();
-      ctx.moveTo(endX, endY);
-      ctx.lineTo(endX - headLen * Math.cos(angle - 0.4), endY - headLen * Math.sin(angle - 0.4));
-      ctx.moveTo(endX, endY);
-      ctx.lineTo(endX - headLen * Math.cos(angle + 0.4), endY - headLen * Math.sin(angle + 0.4));
-      ctx.strokeStyle = color;
-      ctx.lineWidth = Math.max(2.5 * s * lineScale, 0.8 * resScale);
-      ctx.stroke();
-    }
-
-    // Label — only in normal mode or when predictions off
-    if (isActive && !isBg) {
-      const fontSize = Math.max(13 * s, 5 * resScale);
-      const label = `R${run_id}`;
-      ctx.font = `bold ${fontSize}px Inter`;
-      ctx.textAlign = 'left';
-      const lx = x + 14 * s;
-      const ly = y - 14 * s;
-
-      const metrics = ctx.measureText(label);
-      ctx.fillStyle = 'rgba(0,0,0,0.7)';
-      ctx.fillRect(lx - 3 * s, ly - 12 * s, metrics.width + 6 * s, 16 * s);
-
-      ctx.fillStyle = color;
-      ctx.fillText(label, lx, ly);
-    }
-
-    // Label "GT" marker in background mode
-    if (isActive && isBg) {
-      const fontSize = Math.max(10 * s, 4 * resScale);
-      ctx.font = `${fontSize}px Inter`;
-      ctx.textAlign = 'left';
-      const lx = x + 14 * s;
-      const ly = y + 4 * s;
-      ctx.fillStyle = color;
-      ctx.fillText('GT', lx, ly);
-    }
-
-    ctx.globalAlpha = 1.0;
+    ctx.fillText(label, lx, ly);
   }
+
+  for (const [c, radius, alpha] of [['#000', 6, 0.5], [color, 4, 1]]) {
+    ctx.beginPath();
+    ctx.arc(x, y, radius * px, 0, Math.PI * 2);
+    ctx.globalAlpha = full ? alpha : 0.4 * alpha;
+    ctx.fillStyle = c;
+    ctx.fill();
+  }
+  ctx.restore();
 }
 
-function drawPredictions(ctx, frameIdx, zoomLevel) {
+function drawPredictions(ctx, frameIdx, zoomLevel, selected) {
   if (state.predictionMode === 'clustered') {
-    return drawClusteredPredictions(ctx, frameIdx, zoomLevel);
+    return drawClusteredPredictions(ctx, frameIdx, zoomLevel, selected);
   }
   if (!state.predictions) return;
   const resScale = getResScale();
@@ -959,8 +1014,8 @@ function prefetchAround(center) {
   if (!state.currentVideo) return;
   for (let i = -PREFETCH_BEHIND; i <= PREFETCH_AHEAD; i++) {
     const idx = center + i;
-    if (idx >= 0 && idx < state.totalFrames && !state.frameCache.has(idx)) {
-      loadFrameImage(idx).catch(() => {}); // fire and forget
+    if (idx >= 0 && idx < state.totalFrames && !state.frameCache.has(frameUrl(idx))) {
+      loadFrameImage(frameUrl(idx)).catch(() => {}); // fire and forget
     }
   }
 }
@@ -982,9 +1037,13 @@ function startPlayback() {
     const elapsed = now - lastTime;
     const adjustedInterval = 1000 / (state.videoFps * state.playbackSpeed);
 
-    if (elapsed >= adjustedInterval) {
+    if (elapsed >= adjustedInterval && !gesturing()) {
       lastTime = now - (elapsed % adjustedInterval);
-      const next = state.currentFrame + 1;
+      let next = state.currentFrame + 1;
+      const pred = selectedPrediction();
+      if (pred && next > pred.temporal_offsets[1] + state.videoFps / 2) {  // loop over the selected prediction
+        next = Math.max(0, Math.round(pred.temporal_offsets[0] - state.videoFps / 2));
+      }
       if (next >= state.totalFrames) {
         stopPlayback();
         return;
@@ -1097,6 +1156,7 @@ function renderTimeline() {
 
       for (let ci = 0; ci < state.clusterData.consolidated.length; ci++) {
         const c = state.clusterData.consolidated[ci];
+        if (c.confidence < state.predConfThreshold) continue;
         const [tStart, tEnd] = c.temporal_offsets;
         const color = CLUSTER_COLORS[ci % CLUSTER_COLORS.length];
         const x1 = tStart / state.totalFrames * W;
@@ -1171,6 +1231,7 @@ tlCanvas.addEventListener('click', (e) => {
 // ==========================================================================
 let annEditMode = null; // null | 'add' | 'edit'
 let annEditRunId = null;
+let annEditSource = null; // set when a prediction is adjusted before it is added
 let annSelectedIdx = -1;
 
 function renderRunList() {
@@ -1181,7 +1242,7 @@ function renderRunList() {
   list.innerHTML = state.annotations.map((run, i) => {
     const color = RUN_COLORS[i % RUN_COLORS.length];
     return `
-      <div class="ann-item" data-idx="${i}" data-run-id="${run.run_id}">
+      <div class="ann-item" data-idx="${i}" data-run-id="${run.run_id}" data-waggle_start="${run.waggle_start}" data-waggle_end="${run.waggle_end}">
         <span class="ann-dot" style="background: ${color}"></span>
         <span class="ann-id">R${run.run_id}</span>
         <span class="ann-frames">${run.waggle_start}–${run.waggle_end}</span>
@@ -1202,7 +1263,9 @@ function renderRunList() {
   list.querySelectorAll('.ann-action-btn.edit').forEach(btn => {
     btn.addEventListener('click', (e) => {
       e.stopPropagation();
-      startEditAnnotation(parseInt(btn.dataset.idx));
+      const idx = parseInt(btn.dataset.idx);
+      if (idx !== state.focusedRunIdx) jumpToRun(idx);
+      startEditAnnotation(idx);
     });
   });
   list.querySelectorAll('.ann-action-btn.delete').forEach(btn => {
@@ -1222,6 +1285,8 @@ function jumpToRun(idx) {
   const run = state.annotations[idx];
   if (!run) return;
   stopPlayback();
+  closeRunEditor();
+  clearReviewSelection();
   state.focusedRunIdx = idx;
   annSelectedIdx = idx;
   const pad = Math.round(state.videoFps);
@@ -1232,17 +1297,13 @@ function jumpToRun(idx) {
 }
 
 function updateRunListHighlight() {
-  document.querySelectorAll('.ann-item').forEach((el, i) => {
-    const run = state.annotations[i];
-    if (!run) return;
-    const active = state.currentFrame >= run.waggle_start && state.currentFrame <= run.waggle_end;
-    el.classList.toggle('active-frame', active);
-    el.classList.toggle('selected', i === annSelectedIdx);
-  });
+  document.querySelectorAll('.ann-item').forEach(el => el.classList.toggle('active-frame', isWaggling(el.dataset, shown?.frameIdx)));
+  document.querySelectorAll('#ann-list .ann-item').forEach((el, i) => el.classList.toggle('selected', i === annSelectedIdx));
 }
 
 // --- Annotation editing ---
 function startAddAnnotation() {
+  openRightPanel('annotations');
   annEditMode = 'add';
   annEditRunId = null;
   const container = $('#ann-editor-container');
@@ -1275,13 +1336,15 @@ function startAddAnnotation() {
       <div id="ann-status"></div>
     </div>
   `;
-  $('#ann-tip').innerHTML = 'Click canvas to set position. <kbd>Shift</kbd>+click for direction endpoint.';
+  $('#ann-tip').innerHTML = 'Drag from the bee in the waggle direction to set position and direction. ' + ARROW_TIP;
   document.getElementById('frame-canvas').classList.add('edit-mode');
+  redrawFrame();
 }
 
 function startEditAnnotation(idx) {
   const run = state.annotations[idx];
   if (!run) return;
+  openRightPanel('annotations');
   annEditMode = 'edit';
   annEditRunId = run.run_id;
   annSelectedIdx = idx;
@@ -1315,20 +1378,30 @@ function startEditAnnotation(idx) {
       <div id="ann-status"></div>
     </div>
   `;
-  $('#ann-tip').innerHTML = 'Click canvas to update position. <kbd>Shift</kbd>+click for direction.';
+  $('#ann-tip').innerHTML = ARROW_TIP;
   document.getElementById('frame-canvas').classList.add('edit-mode');
   updateRunListHighlight();
+  redrawFrame();
+}
+
+// An editor opened for one run is closed when another one is selected
+function closeRunEditor() {
+  if (annEditMode === 'edit' || annEditSource) cancelAnnotation();
 }
 
 function cancelAnnotation() {
   annEditMode = null;
   annEditRunId = null;
+  if (selectedPrediction()) openRightPanel('review');  // back to where the prediction was picked
+  annEditSource = null;
   $('#ann-editor-container').innerHTML = '';
   $('#ann-tip').innerHTML = 'Click a run to jump to it. Use <kbd>N</kbd> to add new, <kbd>Delete</kbd> to remove selected.';
   document.getElementById('frame-canvas').classList.remove('edit-mode');
+  redrawFrame();
 }
 
 async function saveAnnotation() {
+  if (reviewBusy) return;
   const x = parseFloat($('#ann-x').value);
   const y = parseFloat($('#ann-y').value);
   const dx = parseFloat($('#ann-dx').value);
@@ -1346,6 +1419,12 @@ async function saveAnnotation() {
   }
 
   const body = { x, y, dir_x: dx, dir_y: dy, waggle_start: start, waggle_end: end };
+  if (annEditSource) body.source = annEditSource;
+  const video = state.currentVideo;
+  const adjusted = annEditSource ? state.reviewIdx : -1;
+  const pos = reviewItems().findIndex(r => r.i === adjusted);
+  reviewBusy = true;
+  cancelLoads();  // otherwise saving waits until they are done
   try {
     let resp;
     if (annEditMode === 'add') {
@@ -1358,12 +1437,15 @@ async function saveAnnotation() {
       });
     }
     const data = await resp.json();
+    if (video !== state.currentVideo) return;
     if (data.error) { showAnnStatus(data.error, 'error'); return; }
-    showAnnStatus(annEditMode === 'add' ? `Added R${data.run_id}` : `Updated R${annEditRunId}`, 'success');
     cancelAnnotation();
     await reloadAnnotations();
+    if (adjusted >= 0) reviewNext(adjusted, pos, data.run_id);
   } catch (e) {
     showAnnStatus(e.message, 'error');
+  } finally {
+    reviewBusy = false;
   }
 }
 
@@ -1380,12 +1462,17 @@ async function deleteAnnotation(idx) {
 
 async function reloadAnnotations() {
   if (!state.currentVideo) return;
-  const runs = await api(`/api/video/${state.currentVideo}/annotations`);
+  const video = state.currentVideo;
+  const runs = await api(`/api/video/${video}/annotations`);
+  if (video !== state.currentVideo) return;
+  // the list is sorted by time, so an added or deleted run shifts the positions
+  const moved = i => runs.findIndex(r => r.run_id === state.annotations[i]?.run_id);
+  [state.focusedRunIdx, annSelectedIdx] = [moved(state.focusedRunIdx), moved(annSelectedIdx)];
   state.annotations = runs;
   renderRunList();
-  if (state.frameCache.has(state.currentFrame)) {
-    renderFrameOnCanvas(state.frameCache.get(state.currentFrame), state.currentFrame);
-  }
+  renderReviewList();
+  renderTimeline();
+  loadAndRenderFrame(state.currentFrame);
 }
 
 function showAnnStatus(msg, type) {
@@ -1396,32 +1483,383 @@ function showAnnStatus(msg, type) {
   setTimeout(() => { if (el) el.textContent = ''; }, 3000);
 }
 
-// Canvas click handlers for annotation placement
-canvas.addEventListener('click', (e) => {
-  if (!annEditMode) return;
-  const rect = canvas.getBoundingClientRect();
-  // Convert screen coords → video coords
-  const vx = (e.clientX - rect.left) / rect.width * state.videoWidth;
-  const vy = (e.clientY - rect.top) / rect.height * state.videoHeight;
+// --- Arrow on the video: drag it to correct the direction ---
+const ARROW_TIP = 'Drag on the video to turn the arrow, drag its dot to move it. <kbd>Enter</kbd> saves, <kbd>Esc</kbd> cancels.';
+let arrowDrag = null; // { from, clientX, clientY, part: 'tip' | 'dot' | 'free', run: values at the start }
 
-  if (e.shiftKey) {
-    // Set direction from current position to click point
-    const px = parseFloat($('#ann-x').value) || 0;
-    const py = parseFloat($('#ann-y').value) || 0;
-    const dx = vx - px;
-    const dy = vy - py;
-    const len = Math.sqrt(dx*dx + dy*dy) || 1;
-    if ($('#ann-dx')) $('#ann-dx').value = (dx/len).toFixed(3);
-    if ($('#ann-dy')) $('#ann-dy').value = (dy/len).toFixed(3);
-  } else {
-    // Set position
-    if ($('#ann-x')) $('#ann-x').value = vx.toFixed(1);
-    if ($('#ann-y')) $('#ann-y').value = vy.toFixed(1);
+// Run whose arrow can be dragged: the one in the editor, else the selected prediction or annotated run
+function selectedRun() {
+  if (annEditMode) {
+    const [x, y, dir_x, dir_y, waggle_start, waggle_end] = ['x', 'y', 'dx', 'dy', 'start', 'end'].map(id => parseFloat($(`#ann-${id}`).value));
+    const which = annEditMode === 'edit' ? { run_id: annEditRunId, label: `R${annEditRunId}` } : { i: annEditSource && state.reviewIdx, label: 'new' };
+    return { x, y, dir_x, dir_y, waggle_start, waggle_end, ...which };
+  }
+  const pred = selectedPrediction();
+  if (pred) return state.showPredictions ? predictedRun(pred, state.reviewIdx) : null;
+  const run = state.annotations[state.focusedRunIdx];
+  const near = run && state.currentFrame >= run.waggle_start - state.videoFps && state.currentFrame <= run.waggle_end + state.videoFps;
+  return near && state.showAnnotations ? { ...run, label: `R${run.run_id}` } : null;
+}
+
+const predictedRun = (c, i) => ({
+  ...predictionFields(c), i, predicted: true, color: CLUSTER_COLORS[i % CLUSTER_COLORS.length], label: `C${i} ${(c.confidence * 100).toFixed(0)}%`,
+});
+
+// Video pixels per screen pixel
+const screenPx = () => shown.view.w / canvas.getBoundingClientRect().width;
+
+// One bee length, but within the picture at every zoom
+const ringRadius = () => Math.min(state.beeLength, 0.45 * shown.view.w, 0.45 * shown.view.h);
+
+// On the ring, but never too close to the dot to grab. null without a direction
+function arrowTip(run) {
+  const len = Math.max(ringRadius(), 40 * screenPx()) / Math.hypot(run.dir_x, run.dir_y);
+  return Number.isFinite(len) ? { x: run.x + run.dir_x * len, y: run.y + run.dir_y * len } : null;
+}
+
+function redrawFrame() {
+  if (shown) renderFrameOnCanvas(shown.img, shown.frameIdx, shown.view);
+}
+
+function setEditorPosition(x, y) {
+  $('#ann-x').value = x.toFixed(1);
+  $('#ann-y').value = y.toFixed(1);
+  redrawFrame();
+}
+
+function setEditorDirection(dx, dy) {
+  const len = Math.hypot(dx, dy);
+  if (len < 4 * screenPx()) return;  // too short to tell a direction
+  $('#ann-dx').value = (dx / len).toFixed(3);
+  $('#ann-dy').value = (dy / len).toFixed(3);
+  redrawFrame();
+}
+
+for (const change of ['input', 'click']) $('#ann-editor-container').addEventListener(change, redrawFrame);  // click: the "Current" buttons
+
+canvas.addEventListener('pointerdown', (e) => {
+  const run = e.button === 0 && shown && selectedRun();
+  if (!run) return;
+  const from = mouseToVideo(e);
+  const hit = p => p && Math.hypot(from.x - p.x, from.y - p.y) <= 12 * screenPx();
+  arrowDrag = { from, clientX: e.clientX, clientY: e.clientY, part: hit(arrowTip(run)) ? 'tip' : hit(run) ? 'dot' : 'free' };
+  canvas.setPointerCapture(e.pointerId);
+});
+
+canvas.addEventListener('pointermove', (e) => {
+  const d = arrowDrag;
+  if (!d) return;
+  if (!d.run) {
+    if (Math.hypot(e.clientX - d.clientX, e.clientY - d.clientY) < 4) return;  // still a click
+    if (!annEditMode) {
+      if (selectedPrediction()) adjustPrediction(state.reviewIdx);
+      else startEditAnnotation(state.focusedRunIdx);
+    }
+    if (isNaN(selectedRun().x) || isNaN(selectedRun().y)) setEditorPosition(d.from.x, d.from.y);  // new run: it starts here
+    d.run = selectedRun();
+  }
+  const { x, y } = mouseToVideo(e);
+  if (d.part === 'dot') setEditorPosition(d.run.x + x - d.from.x, d.run.y + y - d.from.y);
+  else {
+    const start = d.part === 'tip' ? d.run : d.from;
+    setEditorDirection(x - start.x, y - start.y);
   }
 });
 
+canvas.addEventListener('pointerup', (e) => {
+  const d = arrowDrag;
+  arrowDrag = null;
+  if (!d || d.run || !annEditMode) return;
+  // A click: position, with Shift the point the bee waggles towards
+  if (e.shiftKey) setEditorDirection(d.from.x - selectedRun().x, d.from.y - selectedRun().y);
+  else setEditorPosition(d.from.x, d.from.y);
+});
+canvas.addEventListener('pointercancel', () => { arrowDrag = null; });
+
 // Add button
-$('#btn-ann-add').addEventListener('click', startAddAnnotation);
+$('#btn-ann-add').addEventListener('click', () => startAddAnnotation());
+
+// ==========================================================================
+//  Predictions pane: look at predicted runs, accept missing ones into the ground truth
+// ==========================================================================
+const selectedPrediction = () => state.clusterData?.consolidated[state.reviewIdx];
+const reviewOpen = () => $('#right-panel').classList.contains('open') && $('#pane-review').classList.contains('active');
+let reviewBusy = false;
+
+function setClusterData(data) {
+  state.clusterData = data;
+  state.noResults = false;
+  state.reviewIdx = -1;
+  renderReviewList();
+}
+
+// Annotated run that a prediction belongs to: overlap in time and at most 1.5 bee lengths apart. On the validation
+// videos nearly all predictions are either closer than that to a run or several bee lengths away from it.
+function matchingRun(c) {
+  const [start, end] = c.temporal_offsets;
+  return state.annotations.find(a => start <= a.waggle_end && end >= a.waggle_start
+    && Math.hypot(c.position[0] - a.x, c.position[1] - a.y) <= 1.5 * state.beeLength);
+}
+
+// Predicted runs above the confidence slider, in the order of the video
+function reviewItems(onlyMissing = $('#rev-missing').checked, onlySpan = $('#rev-span').checked) {
+  const runs = onlySpan ? state.annotations : [];  // a video without labels shows all predictions
+  const first = runs.length ? Math.min(...runs.map(a => a.waggle_start)) : -Infinity;
+  const last = runs.length ? Math.max(...runs.map(a => a.waggle_end)) : Infinity;
+  return (state.clusterData?.consolidated || [])
+    .map((c, i) => ({ c, i, gt: matchingRun(c) }))
+    .filter(r => r.c.confidence >= state.predConfThreshold && !(onlyMissing && r.gt)
+      && r.c.temporal_offsets[1] >= first && r.c.temporal_offsets[0] <= last)
+    .sort((a, b) => a.c.temporal_offsets[0] - b.c.temporal_offsets[0]);
+}
+
+async function openReview() {
+  state.predictionMode = $('#pred-mode-select').value = 'clustered';
+  renderReviewList();
+  if (!state.showPredictions) await togglePredictions();
+  if (state.predictions && !state.clusterData) await fetchClusterData();
+  renderReviewList();
+}
+
+function renderReviewList() {
+  if (!reviewOpen()) return;
+  const all = reviewItems(false);
+  $('#rev-count').textContent = `${all.filter(r => !r.gt).length} of ${all.length} not in the ground truth`;
+
+  const note = $('#rev-note');
+  if (!usesFullFrame()) {
+    note.innerHTML = 'The model only saw crops at annotated runs. <button>Show the whole video</button> to find dances elsewhere.';
+    note.querySelector('button').onclick = () => {
+      $('#pred-source-select').value = 'fullframe';
+      $('#pred-source-select').dispatchEvent(new Event('change'));
+    };
+  } else {
+    note.textContent = state.noResults ? 'No predictions for this video copy yet. Click "Run Inference" below the video.'
+      : state.currentVideo && !state.clusterData ? 'Loading predictions…' : '';
+  }
+
+  const list = $('#rev-list');
+  list.innerHTML = reviewItems().map(({ c, i, gt }) => {
+    const [start, end] = c.temporal_offsets.map(Math.round);
+    return `
+      <div class="ann-item ${i === state.reviewIdx ? 'selected' : ''}" data-i="${i}" data-waggle_start="${start}" data-waggle_end="${end}">
+        <span class="ann-dot" style="background: ${CLUSTER_COLORS[i % CLUSTER_COLORS.length]}"></span>
+        <span class="ann-id">${(c.confidence * 100).toFixed(0)}%</span>
+        <span class="ann-frames">C${i} · ${start}–${end} · ${((end - start) / state.videoFps).toFixed(1)} s</span>
+        ${gt ? `<span class="rev-gt">is R${gt.run_id}</span>` : ''}
+        <span class="ann-actions">
+          ${gt ? '' : '<button class="ann-action-btn accept" title="Accept into the ground truth (Enter)">✓</button>'}
+          <button class="ann-action-btn edit" title="${gt ? `Edit R${gt.run_id}` : 'Adjust, then add'} (E)">✏️</button>
+        </span>
+      </div>`;
+  }).join('');
+  list.querySelector('.selected')?.scrollIntoView({ block: 'nearest' });
+  updateRunListHighlight();
+}
+
+$('#rev-list').addEventListener('click', (e) => {
+  const item = e.target.closest('.ann-item');
+  if (!item) return;
+  const i = parseInt(item.dataset.i);
+  if (e.target.closest('.accept')) acceptPrediction(i);
+  else if (e.target.closest('.edit')) adjustPrediction(i);
+  else selectPrediction(i);
+});
+for (const box of ['#rev-missing', '#rev-span']) $(box).addEventListener('change', (e) => {
+  e.target.blur();  // so that the shortcuts work again
+  renderReviewList();
+});
+
+// Nothing left to load: get the rest of the loop of the selected run, then the start of the next run in the list. The connection
+// is the slow part of the viewer, so this uses the time while you look at the selected run. Zoomed in, also a backdrop for every 2 s.
+function preloadReview() {
+  if (gesturing() || resting) return;
+  const items = reviewItems(), selected = items.findIndex(r => r.i === state.reviewIdx);
+  const around = ({ c }, before, after, center) => {
+    const urls = [], start = Math.round(c.temporal_offsets[0]);
+    for (let f = Math.max(0, start - before); f <= Math.min(start + after, state.totalFrames - 1); f++) urls.push(frameUrl(f, center));
+    return urls.filter(url => !state.frameCache.has(url));
+  };
+  let urls = [];
+  if (selected >= 0) {
+    const [start, end] = items[selected].c.temporal_offsets, half = Math.ceil(state.videoFps / 2);
+    urls = [...around(items[selected], 0, Math.min(Math.ceil(end - start) + half, 250)), ...around(items[selected], half, -1)];  // as played
+  }
+  if (!urls.length) {
+    const next = selected >= 0 && items[selected + 1], step = 2 * Math.round(state.videoFps);
+    const whole = wholeFrameUrl(Math.min(Math.round(state.currentFrame / step) * step, state.totalFrames - 1));
+    if (state.zoomLevel >= 2 && (selected >= 0 || !state.isPlaying) && !state.frameCache.has(whole)) urls.push(whole);
+    if (next) urls.push(...around(next, PREFETCH_BEHIND, PREFETCH_AHEAD, { x: next.c.position[0], y: next.c.position[1] }));
+  }
+  for (const url of urls) loadFrameImage(url).catch(() => {});
+}
+
+// Zoom level that shows at least 6 bee lengths
+const beeZoom = () => ZOOM_LEVELS.filter(z => state.videoWidth / z >= 6 * state.beeLength).pop() || 1;
+
+function selectPrediction(i, frame = null) {
+  const c = state.clusterData?.consolidated[i];
+  if (!c) return;
+  stopPlayback();
+  closeRunEditor();
+  if (state.reviewIdx < 0 && state.zoomLevel === 1) setZoom(beeZoom());
+  state.reviewIdx = i;
+  state.zoomTarget = null;
+  state.focusedRunIdx = annSelectedIdx = -1;
+  loadAndRenderFrame(frame ?? Math.round(c.temporal_offsets[0]));
+  prefetchAround(state.currentFrame);
+  if (!state.pendingLoads.size) preloadReview();  // all there already
+  renderReviewList();
+}
+
+function clearReviewSelection() {
+  state.reviewIdx = -1;
+  state.zoomTarget = null;
+  renderReviewList();
+}
+
+function stepReview(delta) {
+  const items = reviewItems();
+  const pos = items.findIndex(r => r.i === state.reviewIdx);
+  const next = items[pos < 0 ? 0 : Math.max(0, Math.min(pos + delta, items.length - 1))];
+  if (next) selectPrediction(next.i);
+}
+
+// Annotation fields of a prediction. source keeps accepted predictions apart from independent labels.
+function predictionFields(c) {
+  const [dx, dy] = c.direction;
+  const len = Math.hypot(dx, dy) || 1;
+  const frame = f => Math.max(0, Math.min(Math.round(f), state.totalFrames - 1));
+  const ckpt = state.checkpointInfo || {};
+  return {
+    x: c.position[0], y: c.position[1], dir_x: dx / len, dir_y: dy / len,
+    waggle_start: frame(c.temporal_offsets[0]), waggle_end: frame(c.temporal_offsets[1]),
+    source: `prediction ${(ckpt.path || '').split('/').slice(-2).join('/')} epoch ${ckpt.epoch}, `
+      + `${usesFullFrame() ? 'whole video' : 'crops'}, confidence ${c.confidence.toFixed(2)}`,
+  };
+}
+
+function showReviewStatus(msg, type) {
+  $('#rev-status').className = `ann-status ${type}`;
+  $('#rev-status').textContent = msg;
+}
+
+// Prediction i (at position pos of the list) was added: on to the next missing one, if there is one later in the video
+function reviewNext(i, pos, runId) {
+  showReviewStatus(`C${i} added as R${runId}. To undo, delete it under Annotations.`, 'success');
+  const missing = r => !r.gt && r.i !== i;
+  const next = reviewItems().slice(Math.max(pos, 0)).find(missing);
+  if (next) selectPrediction(next.i);
+}
+
+async function acceptPrediction(i) {
+  const c = state.clusterData?.consolidated[i];
+  if (!c || reviewBusy) return;
+  const known = matchingRun(c);
+  if (known) return showReviewStatus(`C${i} is already in the ground truth as R${known.run_id}`, 'error');
+  const video = state.currentVideo;
+  const pos = reviewItems().findIndex(r => r.i === i);
+  reviewBusy = true;
+  cancelLoads();  // otherwise saving waits until they are done
+  try {
+    const resp = await fetch(`/api/video/${video}/annotations`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(predictionFields(c)),
+    });
+    if (!resp.ok) throw new Error(`Not saved: server answered ${resp.status}`);
+    const run = await resp.json();
+    if (video !== state.currentVideo) return;
+    await reloadAnnotations();
+    reviewNext(i, pos, run.run_id);
+  } catch (err) {
+    showReviewStatus(err.message, 'error');
+  } finally {
+    reviewBusy = false;
+  }
+}
+
+function adjustPrediction(i) {
+  const c = state.clusterData?.consolidated[i];
+  if (!c) return;
+  if (i !== state.reviewIdx) selectPrediction(i);
+  const f = predictionFields(c);
+  const known = matchingRun(c);
+  if (known) return startEditAnnotation(state.annotations.indexOf(known));  // correct the label, don't add a second one
+  startAddAnnotation();
+  annEditSource = f.source;
+  for (const [id, value] of [['x', f.x.toFixed(1)], ['y', f.y.toFixed(1)], ['dx', f.dir_x.toFixed(3)],
+                             ['dy', f.dir_y.toFixed(3)], ['start', f.waggle_start], ['end', f.waggle_end]]) {
+    $(`#ann-${id}`).value = value;
+  }
+  $('#ann-tip').innerHTML = ARROW_TIP;
+  redrawFrame();
+}
+
+// Double-click: zoom in on a spot, or select the predicted run shown there
+canvas.addEventListener('dblclick', (e) => {
+  if (annEditMode || !state.currentVideo) return;
+  const spot = mouseToVideo(e);
+  const pad = Math.round(state.videoFps);
+  const shown = state.showPredictions && state.predictionMode === 'clustered' ? reviewItems(false, false) : [];
+  const near = shown
+    .filter(({ c }) => state.currentFrame >= c.temporal_offsets[0] - pad && state.currentFrame <= c.temporal_offsets[1] + pad)
+    .map(({ c, i }) => ({ i, d: Math.hypot(c.position[0] - spot.x, c.position[1] - spot.y) }))
+    .filter(({ d }) => d <= state.beeLength)
+    .sort((a, b) => a.d - b.d)[0];
+  if (state.zoomLevel === 1) setZoom(Math.max(2, beeZoom()));
+  if (near) return selectPrediction(near.i, state.currentFrame);
+  clearReviewSelection();
+  state.zoomTarget = spot;
+  loadAndRenderFrame(state.currentFrame);
+});
+
+// --- Trackpad: pinching zooms, two fingers move the visible part. Browsers report both as wheel events, a pinch with ctrlKey ---
+// The picture that is there follows at once. The sharp one is loaded when no event has come for 150 ms.
+let gesture = null; // { target: the zoomTarget it set last, moved: length of the way so far, timer }
+// Not for fingers that only rest on the trackpad: moving the view by a pixel would throw away all loaded frames. And no longer
+// when something else has moved the view, such as selecting the next run while a swipe still rolls out.
+const gesturing = () => shown && gesture?.moved > 10 && gesture.target === state.zoomTarget;
+let resting = 0; // timer. Loading ahead waits until the view has rested for a second, it would only block the connection for the next move
+
+$('#canvas-container').addEventListener('wheel', (e) => {
+  e.preventDefault();  // no zoom of the whole page, no swipe to the previous page
+  if (!gesture && (!shown || (state.zoomLevel === 1 && !e.ctrlKey))) return;  // nothing to move
+  gesture ??= { target: state.zoomTarget, moved: 0 };
+  clearTimeout(gesture.timer);
+  gesture.timer = setTimeout(endGesture, 150);
+  gesture.moved += Math.abs(e.deltaX) + Math.abs(e.deltaY);
+  if (!gesturing()) return;
+  resting = clearTimeout(resting);
+
+  const from = getViewport(state.currentFrame), before = state.zoomLevel, rect = canvas.getBoundingClientRect();
+  if (e.ctrlKey) setZoom(Math.max(1, Math.min(before * Math.exp(-e.deltaY / 100), 16)));
+  if (Math.max(before, state.zoomLevel) >= 2) cancelLoads();  // they are for the part seen before
+  const { w, h } = getViewport(state.currentFrame);
+  // Pinching keeps the spot under the pointer in place
+  const px = (e.clientX - rect.left) / rect.width, py = (e.clientY - rect.top) / rect.height;
+  const view = getViewport(state.currentFrame, {
+    x: from.x + px * from.w + (0.5 - px) * w + (e.ctrlKey ? 0 : e.deltaX / rect.width * w),
+    y: from.y + py * from.h + (0.5 - py) * h + (e.ctrlKey ? 0 : e.deltaY / rect.height * h),
+  });
+  state.zoomTarget = gesture.target = state.zoomLevel > 1 ? { x: view.x + w / 2, y: view.y + h / 2 } : null;
+  renderFrameOnCanvas(shown.img, shown.frameIdx, view);
+}, { passive: false });
+
+function endGesture() {
+  const active = gesturing();
+  gesture = null;
+  if (!active) return;
+  if (state.zoomLevel < 1.1) {  // meant as all the way out
+    setZoom(1);
+    state.zoomTarget = null;
+  }
+  resting = setTimeout(() => {
+    resting = 0;
+    if (!shown) return;  // another recording is being opened
+    prefetchAround(state.currentFrame);
+    if (!state.pendingLoads.size) preloadReview();  // all there already
+  }, 1000);
+  loadAndRenderFrame(state.currentFrame);
+}
 
 // ==========================================================================
 //  Random recording
@@ -1472,24 +1910,53 @@ async function togglePredictions() {
   if (state.currentVideo) loadAndRenderFrame(state.currentFrame);
 }
 
+// Show the whole-video results of the current video if the server has them
+async function loadFullFrameResults() {
+  const video = state.currentVideo;
+  const resp = await fetch(`/api/infer/${video}/results`);
+  if (video !== state.currentVideo || !usesFullFrame()) return;
+  if (!resp.ok) {  // not computed yet: "Run Inference" does it
+    state.noResults = true;
+    renderReviewList();
+    return;
+  }
+  const data = await resp.json();
+  if (video !== state.currentVideo || !usesFullFrame()) return;
+  state.predictions = { raw: data.raw, averaged: data.averaged };
+  state.checkpointInfo = data.checkpoint;
+  state.showPredictions = true;
+  $('#btn-predictions').classList.add('active');
+  $('#pred-controls').style.display = 'flex';
+  updateCheckpointBadge();
+  if (state.predictionMode === 'clustered') await fetchClusterData();
+  updateInferControls();
+  loadAndRenderFrame(state.currentFrame);
+  renderTimeline();
+}
+
 async function fetchPredictions() {
   if (!state.currentVideo) return;
-  state.predictionsLoading = true;
+  if (usesFullFrame()) return loadFullFrameResults();
+  const video = state.currentVideo;
+  if (state.predictionsLoading === video) return;  // the same data a second time would only drop the selected prediction
+  state.predictionsLoading = video;
   $('#pred-loading').style.display = 'inline';
 
   try {
-    const data = await api(`/api/predictions/${state.currentVideo}`);
+    const data = await api(`/api/predictions/${video}`);
+    if (video !== state.currentVideo || usesFullFrame()) return;
     state.predictions = { raw: data.raw, averaged: data.averaged };
     state.checkpointInfo = data.checkpoint;
     updateCheckpointBadge();
+    if (state.predictionMode === 'clustered') await fetchClusterData();
     console.log(`Predictions loaded: ${data.raw.length} raw, ${data.averaged.length} averaged (${data.n_windows} windows)`);
   } catch (err) {
     console.error('Failed to fetch predictions:', err);
     state.predictions = null;
     $('#ckpt-badge').textContent = 'No model';
   } finally {
-    state.predictionsLoading = false;
-    $('#pred-loading').style.display = 'none';
+    if (state.predictionsLoading === video) state.predictionsLoading = null;
+    if (!state.predictionsLoading) $('#pred-loading').style.display = 'none';
   }
 }
 
@@ -1560,7 +2027,20 @@ $('#btn-device').addEventListener('click', toggleDevice);
 
 $('#btn-predictions').addEventListener('click', togglePredictions);
 
+$('#pred-source-select').addEventListener('change', async (e) => {
+  e.target.blur();
+  state.predSource = e.target.value;
+  state.predictions = state.predictionsLoading = null;
+  setClusterData(null);
+  syncClusterParams();
+  updateInferControls();
+  await fetchPredictions();
+  if (state.currentVideo) loadAndRenderFrame(state.currentFrame);
+  renderTimeline();
+});
+
 $('#pred-mode-select').addEventListener('change', (e) => {
+  e.target.blur();
   state.predictionMode = e.target.value;
   // Auto-fetch cluster data when switching to clustered mode
   if (state.predictionMode === 'clustered' && !state.clusterData && state.predictions) {
@@ -1575,13 +2055,19 @@ $('#pred-conf-slider').addEventListener('input', (e) => {
   $('#pred-conf-label').textContent = `≥ ${Math.round(state.predConfThreshold * 100)}%`;
   if (state.currentVideo) loadAndRenderFrame(state.currentFrame);
   renderTimeline();
+  renderReviewList();
 });
+$('#pred-conf-slider').addEventListener('change', (e) => e.target.blur());
+
+function setZoom(level) {
+  state.zoomLevel = level;
+  $('#btn-zoom').textContent = `🔍 ${+level.toFixed(1)}×`;
+  $('#btn-zoom').classList.toggle('active', level > 1);
+}
 
 function cycleZoom() {
-  const idx = ZOOM_LEVELS.indexOf(state.zoomLevel);
-  state.zoomLevel = ZOOM_LEVELS[(idx + 1) % ZOOM_LEVELS.length];
-  $('#btn-zoom').textContent = `🔍 ${state.zoomLevel}×`;
-  $('#btn-zoom').classList.toggle('active', state.zoomLevel > 1);
+  setZoom(ZOOM_LEVELS.find(level => level > state.zoomLevel) || 1);
+  if (state.zoomLevel === 1) state.zoomTarget = null;
   if (state.currentVideo) loadAndRenderFrame(state.currentFrame);
 }
 
@@ -1593,7 +2079,17 @@ $('#speed-slider').addEventListener('input', (e) => {
 });
 
 // Keyboard shortcuts
+// A checkbox or slider used with the mouse gives the keyboard back to the shortcuts
+document.addEventListener('pointerup', () => setTimeout(() => {
+  if (document.activeElement.matches('input[type=checkbox], input[type=range]')) document.activeElement.blur();
+}));
+
 document.addEventListener('keydown', (e) => {
+  if (e.code === 'Enter' && annEditMode && !e.target.matches('.ann-editor button, #search-box')) {
+    e.preventDefault();
+    if (!e.repeat) saveAnnotation();
+    return;
+  }
   // Don't capture when typing in search
   if (e.target.tagName === 'INPUT') return;
 
@@ -1638,7 +2134,26 @@ document.addEventListener('keydown', (e) => {
       if (annSelectedIdx >= 0 && !annEditMode) deleteAnnotation(annSelectedIdx);
       break;
     case 'Escape':
-      if (annEditMode) cancelAnnotation();
+      if (annEditMode) {
+        cancelAnnotation();
+      } else {
+        clearReviewSelection();
+        if (state.currentVideo) loadAndRenderFrame(state.currentFrame);
+      }
+      break;
+    case 'ArrowDown':
+    case 'ArrowUp':
+      if (!reviewOpen()) break;
+      e.preventDefault();
+      stepReview(e.code === 'ArrowDown' ? 1 : -1);
+      break;
+    case 'Enter':
+      if (!reviewOpen() || state.reviewIdx < 0) break;
+      e.preventDefault();
+      if (!e.repeat) acceptPrediction(state.reviewIdx);
+      break;
+    case 'KeyE':
+      if (reviewOpen() && state.reviewIdx >= 0) adjustPrediction(state.reviewIdx);
       break;
     default:
       // Number keys 1-9 → jump to waggle run
@@ -1649,14 +2164,12 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
-// Resize handler
-window.addEventListener('resize', () => {
+// Fit the canvas whenever its container changes size (window, side panel, wrapping header)
+new ResizeObserver(() => {
   resizeCanvas();
-  if (state.currentVideo && state.frameCache.has(state.currentFrame)) {
-    renderFrameOnCanvas(state.frameCache.get(state.currentFrame), state.currentFrame);
-  }
+  loadAndRenderFrame(state.currentFrame);
   renderTimeline();
-});
+}).observe($('#canvas-container'));
 
 // ==========================================================================
 //  Model View
@@ -1699,10 +2212,8 @@ async function fetchModelView() {
     if (data.augmented_image) {
       renderModelViewAug(data);
     }
-    // Re-render main canvas to show crop box
-    if (state.frameCache.has(state.currentFrame)) {
-      renderFrameOnCanvas(state.frameCache.get(state.currentFrame), state.currentFrame);
-    }
+    // Re-render main canvas to show crop box. Not loadAndRenderFrame: that fetches the model view again
+    redrawFrame();
   } catch (err) {
     console.error('Model view failed:', err);
   }
@@ -2546,7 +3057,7 @@ async function selectExternalVideo(videoName) {
 }
 
 function updateInferControls() {
-  const show = state.isExternalVideo && state.currentVideo;
+  const show = usesFullFrame() && state.currentVideo;
   $('#infer-controls').style.display = show ? 'flex' : 'none';
   if (show) {
     const hasResults = state.predictions !== null;
@@ -2592,7 +3103,7 @@ async function runInference() {
     const resp = await fetch(`/api/infer/${videoName}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ temporal_stride: 8 }),
+      body: JSON.stringify({ temporal_stride: 4 }),
     });
 
     clearInterval(pollId);
@@ -2603,6 +3114,7 @@ async function runInference() {
     }
 
     const data = await resp.json();
+    if (videoName !== state.currentVideo || !usesFullFrame()) return;  // kept on the server
     state.predictions = { raw: data.raw, averaged: data.averaged };
     state.checkpointInfo = data.checkpoint;
     state.showPredictions = true;
@@ -2617,6 +3129,8 @@ async function runInference() {
     console.log(`Inference complete: ${data.raw.length} raw → ${data.averaged.length} averaged (${data.n_windows} windows)`);
 
     // Refresh display
+    setClusterData(null);
+    if (state.predictionMode === 'clustered') await fetchClusterData();
     loadAndRenderFrame(state.currentFrame);
     renderTimeline();
 
@@ -2652,21 +3166,28 @@ const CLUSTER_COLORS = [
   '#2dd4bf', '#facc15', '#818cf8', '#fb7185', '#34d399',
 ];
 
+let clusterRequest = null;  // under way
 async function fetchClusterData(params) {
   if (!state.currentVideo) return;
   const p = params || state.clusterParams;
+  const video = state.currentVideo, fullFrame = usesFullFrame();
+  const request = JSON.stringify([video, fullFrame, p]);
+  if (request === clusterRequest) return;  // see fetchPredictions
+  clusterRequest = request;
   try {
-    const resp = await fetch(`/api/cluster/${state.currentVideo}`, {
+    const resp = await fetch(`/api/cluster/${video}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(p),
+      body: JSON.stringify({ ...p, source: fullFrame ? 'fullframe' : 'crops' }),
     });
     if (!resp.ok) {
       const err = await resp.json();
       console.error('Cluster API error:', err.error);
       return;
     }
-    state.clusterData = await resp.json();
+    const data = await resp.json();
+    if (video !== state.currentVideo || fullFrame !== usesFullFrame()) return;
+    setClusterData(data);
     console.log(`Cluster data: ${state.clusterData.raw.length} raw → ${state.clusterData.n_clusters} clusters (${state.clusterData.n_noise} noise)`);
 
     // Update stats and legend in the inspector panel
@@ -2680,6 +3201,8 @@ async function fetchClusterData(params) {
     }
   } catch (e) {
     console.error('Failed to fetch cluster data:', e);
+  } finally {
+    if (clusterRequest === request) clusterRequest = null;
   }
 }
 
@@ -2692,7 +3215,7 @@ function updateClusterStats() {
   statsEl.innerHTML = `
     <span class="stat-highlight">${totalRaw}</span> raw detections →
     <span class="stat-highlight">${d.n_clusters}</span> clusters${d.n_noise > 0 ? ` · <span style="color:#ef4444;">${d.n_noise} noise</span>` : ''}
-    ${d.params ? `<br><span class="stat-muted">ε=${d.params.spatial_threshold} ref-px · t=${d.params.temporal_threshold_ms}ms · min_samples=${d.params.min_samples || 1}${d.params.bee_size_multiplier != null ? ` · bee-size N=${d.params.bee_size_multiplier}` : ''}</span>` : ''}
+    ${d.params ? `<br><span class="stat-muted">ε=${d.params.spatial_threshold} ref-px · ${d.params.max_pause_ms != null ? `pause=${d.params.max_pause_ms}` : `t=${d.params.temporal_threshold_ms}`}ms · min_samples=${d.params.min_samples || 1}${d.params.cluster_radius_mm != null ? ` · radius ${d.params.cluster_radius_mm} mm` : ''}</span>` : ''}
   `;
   statsEl.style.display = 'block';
 }
@@ -2712,7 +3235,7 @@ function buildClusterLegend() {
   }).join('');
 }
 
-function drawClusteredPredictions(ctx, frameIdx, zoomLevel) {
+function drawClusteredPredictions(ctx, frameIdx, zoomLevel, selected) {
   const d = state.clusterData;
   if (!d || !d.consolidated) return;
   const resScale = getResScale();
@@ -2740,75 +3263,12 @@ function drawClusteredPredictions(ctx, frameIdx, zoomLevel) {
     ctx.fill();
   }
 
-  // Pass 2: draw centroid diamonds with direction arrows
-  for (let ci = 0; ci < d.consolidated.length; ci++) {
-    const c = d.consolidated[ci];
-    const [tStart, tEnd] = c.temporal_offsets;
-    const isActive = frameIdx >= tStart && frameIdx <= tEnd;
-    const isGhost = !isActive && frameIdx >= (tStart - pad) && frameIdx <= (tEnd + pad);
-    if (!isActive && !isGhost) continue;
-
-    const [cx, cy] = c.position;
-    const [dx, dy] = c.direction;
-    const color = CLUSTER_COLORS[ci % CLUSTER_COLORS.length];
-    const alpha = isActive ? 1.0 : 0.3;
-    const diamondR = Math.max(7 * s, 2.5 * resScale);
-
-    // Diamond shape
-    ctx.globalAlpha = alpha;
-    ctx.beginPath();
-    ctx.moveTo(cx, cy - diamondR);
-    ctx.lineTo(cx + diamondR, cy);
-    ctx.lineTo(cx, cy + diamondR);
-    ctx.lineTo(cx - diamondR, cy);
-    ctx.closePath();
-    ctx.fillStyle = color;
-    ctx.fill();
-    ctx.strokeStyle = '#fff';
-    ctx.lineWidth = Math.max(1.5 * s, 0.6 * resScale);
-    ctx.stroke();
-
-    // Direction arrow from centroid
-    if (isActive) {
-      const arrowLen = Math.max(35 * s, 10 * resScale);
-      const endX = cx + dx * arrowLen;
-      const endY = cy + dy * arrowLen;
-
-      ctx.beginPath();
-      ctx.moveTo(cx, cy);
-      ctx.lineTo(endX, endY);
-      ctx.strokeStyle = color;
-      ctx.lineWidth = Math.max(2.5 * s, 1 * resScale);
-      ctx.stroke();
-
-      // Arrowhead
-      const headLen = Math.max(8 * s, 3 * resScale);
-      const angle = Math.atan2(dy, dx);
-      ctx.beginPath();
-      ctx.moveTo(endX, endY);
-      ctx.lineTo(endX - headLen * Math.cos(angle - 0.4), endY - headLen * Math.sin(angle - 0.4));
-      ctx.moveTo(endX, endY);
-      ctx.lineTo(endX - headLen * Math.cos(angle + 0.4), endY - headLen * Math.sin(angle + 0.4));
-      ctx.strokeStyle = color;
-      ctx.lineWidth = Math.max(2 * s, 0.7 * resScale);
-      ctx.stroke();
-
-      // Label: cluster index + member count
-      const fontSize = Math.max(10 * s, 4 * resScale);
-      const label = `C${ci} (${c.n_detections || 1})`;
-      ctx.font = `bold ${fontSize}px Inter`;
-      ctx.textAlign = 'left';
-      const lx = cx + 10 * s;
-      const ly = cy - 10 * s;
-      const m = ctx.measureText(label);
-      ctx.fillStyle = 'rgba(0,0,0,0.85)';
-      ctx.fillRect(lx - 2 * s, ly - 10 * s, m.width + 6 * s, 14 * s);
-      ctx.fillStyle = color;
-      ctx.fillText(label, lx, ly);
-    }
-  }
-
   ctx.globalAlpha = 1.0;
+
+  // Pass 2: the runs
+  d.consolidated.forEach((c, i) => {
+    if (c.confidence >= state.predConfThreshold && i !== selected?.i) drawRun(ctx, frameIdx, predictedRun(c, i));
+  });
 }
 
 // --- Cluster tab in Pipeline Inspector ---
@@ -2838,7 +3298,7 @@ $('#cl-temporal').addEventListener('input', (e) => {
   $('#cl-temporal-val').textContent = e.target.value;
 });
 $('#cl-conf').addEventListener('input', (e) => {
-  $('#cl-conf-val').textContent = parseFloat(e.target.value).toFixed(2);
+  $('#cl-conf-val').textContent = e.target.value;
 });
 $('#cl-minsamp').addEventListener('input', (e) => {
   $('#cl-minsamp-val').textContent = e.target.value;
@@ -2861,12 +3321,12 @@ $('#cl-apply').addEventListener('click', async () => {
 
   state.clusterParams = {
     spatial_threshold: parseFloat($('#cl-spatial').value),
-    temporal_threshold_ms: parseFloat($('#cl-temporal').value),
+    [timeKey]: parseFloat($('#cl-temporal').value),
     confidence_threshold: parseFloat($('#cl-conf').value),
     min_samples: parseInt($('#cl-minsamp').value),
     direction_threshold_deg: parseFloat($('#cl-dirthresh').value),
-    mode: 'median',
-    bee_size_multiplier: $('#cl-bee-aware').checked ? parseFloat($('#cl-bee-n').value) : null,
+    mode: state.clusterParams.mode,
+    cluster_radius_mm: $('#cl-bee-aware').checked ? parseFloat($('#cl-bee-n').value) : null,
   };
 
   await fetchClusterData(state.clusterParams);
@@ -2890,20 +3350,82 @@ $('#cl-apply').addEventListener('click', async () => {
 // Reset button
 $('#cl-reset').addEventListener('click', () => {
   $('#cl-spatial').value = 30; $('#cl-spatial-val').textContent = '30';
+  setTimeKey({});
   $('#cl-temporal').value = 300; $('#cl-temporal-val').textContent = '300';
   $('#cl-conf').value = 0; $('#cl-conf-val').textContent = '0.00';
   $('#cl-minsamp').value = 1; $('#cl-minsamp-val').textContent = '1';
   $('#cl-dirthresh').value = 30; $('#cl-dirthresh-val').textContent = '30';
   $('#cl-bee-aware').checked = false;
-  $('#cl-bee-n').value = 0.5; $('#cl-bee-n-val').textContent = '0.5'; $('#cl-bee-n').disabled = true;
-  state.clusterParams = { spatial_threshold: 30, temporal_threshold_ms: 300, confidence_threshold: 0.0, min_samples: 1, direction_threshold_deg: 30, mode: 'median', bee_size_multiplier: null };
+  $('#cl-bee-n').value = 5.3; $('#cl-bee-n-val').textContent = '5.3'; $('#cl-bee-n').disabled = true;
+  state.clusterParams = { spatial_threshold: 30, temporal_threshold_ms: 300, confidence_threshold: 0.0, min_samples: 1, direction_threshold_deg: 30, mode: 'median', cluster_radius_mm: null };
 });
 
+
+// The time slider sets the limit that the config uses: max_pause_ms or temporal_threshold_ms
+let timeKey = 'temporal_threshold_ms';
+function setTimeKey(pc) {
+  timeKey = pc.max_pause_ms != null ? 'max_pause_ms' : 'temporal_threshold_ms';
+  $('#cl-temporal-name').textContent = pc.max_pause_ms != null ? 'Max pause' : 'Temporal ε';
+}
+
+// Cluster sliders from the config block of the current prediction source
+function syncClusterParams() {
+  const pc = state.postProcess[usesFullFrame() ? 'post_process_fullvideo' : 'post_process'] || {};
+  if (pc.spatial_threshold != null) {
+    $('#cl-spatial').value = pc.spatial_threshold;
+    $('#cl-spatial-val').textContent = pc.spatial_threshold;
+  }
+  setTimeKey(pc);
+  if (pc[timeKey] != null) {
+    $('#cl-temporal').value = pc[timeKey];
+    $('#cl-temporal-val').textContent = pc[timeKey];
+  }
+  if (pc.confidence_threshold != null) {
+    $('#cl-conf').value = pc.confidence_threshold;
+    $('#cl-conf-val').textContent = pc.confidence_threshold;
+  }
+  if (pc.min_samples != null) {
+    $('#cl-minsamp').value = pc.min_samples;
+    $('#cl-minsamp-val').textContent = pc.min_samples;
+  }
+  if (pc.direction_threshold_deg != null) {
+    $('#cl-dirthresh').value = pc.direction_threshold_deg;
+    $('#cl-dirthresh-val').textContent = pc.direction_threshold_deg;
+  }
+  if (pc.cluster_radius_mm != null) {
+    $('#cl-bee-aware').checked = true;
+    $('#cl-bee-n').disabled = false;
+    $('#cl-bee-n').value = pc.cluster_radius_mm;
+    $('#cl-bee-n-val').textContent = pc.cluster_radius_mm;
+  }
+  state.clusterParams = {
+    spatial_threshold: parseFloat($('#cl-spatial').value),
+    [timeKey]: parseFloat($('#cl-temporal').value),
+    confidence_threshold: parseFloat($('#cl-conf').value),
+    min_samples: parseInt($('#cl-minsamp').value),
+    direction_threshold_deg: parseFloat($('#cl-dirthresh').value),
+    mode: pc.mode || 'median',
+    cluster_radius_mm: $('#cl-bee-aware').checked ? parseFloat($('#cl-bee-n').value) : null,
+  };
+}
 
 // ==========================================================================
 //  Init
 // ==========================================================================
 (async function init() {
+  // Sync cluster panel sliders with the current on-disk post_process config. Before the list of recordings: the runs of a
+  // recording opened without these settings would be joined with the built-in ones
+  try {
+    state.postProcess = await api('/api/config/post_process');
+    syncClusterParams();
+    if (state.postProcess.post_process.average_overlapping === false) {
+      // nothing is averaged with this config, so show the final runs
+      state.predictionMode = $('#pred-mode-select').value = 'clustered';
+    }
+  } catch (e) {
+    console.log('No post_process config available, using built-in defaults');
+  }
+
   await loadRecordingList();
   updateFrameInfo();
   renderTimeline();
@@ -2926,54 +3448,6 @@ $('#cl-reset').addEventListener('click', () => {
     }
   } catch (e) {
     console.log('No checkpoint endpoint available');
-  }
-
-  // Sync cluster panel sliders with the current on-disk post_process config
-  try {
-    const cfg = await api('/api/config/post_process');
-    const pc = cfg.post_process || {};
-    if (pc.spatial_threshold != null) {
-      $('#cl-spatial').value = pc.spatial_threshold;
-      $('#cl-spatial-val').textContent = pc.spatial_threshold;
-    }
-    if (pc.temporal_threshold_ms != null) {
-      $('#cl-temporal').value = pc.temporal_threshold_ms;
-      $('#cl-temporal-val').textContent = pc.temporal_threshold_ms;
-    } else if (pc.temporal_threshold != null) {
-      // Legacy: convert frames (at ~30fps) to ms
-      const ms = Math.round(pc.temporal_threshold / 30.0 * 1000);
-      $('#cl-temporal').value = ms;
-      $('#cl-temporal-val').textContent = ms;
-    }
-    if (pc.confidence_threshold != null) {
-      $('#cl-conf').value = pc.confidence_threshold;
-      $('#cl-conf-val').textContent = parseFloat(pc.confidence_threshold).toFixed(2);
-    }
-    if (pc.min_samples != null) {
-      $('#cl-minsamp').value = pc.min_samples;
-      $('#cl-minsamp-val').textContent = pc.min_samples;
-    }
-    if (pc.direction_threshold_deg != null) {
-      $('#cl-dirthresh').value = pc.direction_threshold_deg;
-      $('#cl-dirthresh-val').textContent = pc.direction_threshold_deg;
-    }
-    if (pc.bee_size_multiplier != null) {
-      $('#cl-bee-aware').checked = true;
-      $('#cl-bee-n').disabled = false;
-      $('#cl-bee-n').value = pc.bee_size_multiplier;
-      $('#cl-bee-n-val').textContent = pc.bee_size_multiplier;
-    }
-    state.clusterParams = {
-      spatial_threshold: parseFloat($('#cl-spatial').value),
-      temporal_threshold_ms: parseFloat($('#cl-temporal').value),
-      confidence_threshold: parseFloat($('#cl-conf').value),
-      min_samples: parseInt($('#cl-minsamp').value),
-      direction_threshold_deg: parseFloat($('#cl-dirthresh').value),
-      mode: 'median',
-      bee_size_multiplier: $('#cl-bee-aware').checked ? parseFloat($('#cl-bee-n').value) : null,
-    };
-  } catch (e) {
-    console.log('No post_process config available, using built-in defaults');
   }
 })();
 </script>

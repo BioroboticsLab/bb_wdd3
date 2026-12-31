@@ -56,7 +56,8 @@ def add_annotation(data: dict, video_name: str, fields: dict,
     Args:
         data: sidecar data dict (mutated in place)
         video_name: which video this annotation belongs to
-        fields: dict with x, y, dir_x, dir_y, waggle_start, waggle_end
+        fields: dict with x, y, dir_x, dir_y, waggle_start, waggle_end and
+            optionally source (where the run comes from, e.g. an accepted prediction)
         next_run_id: integer ID to assign
     
     Returns:
@@ -71,6 +72,8 @@ def add_annotation(data: dict, video_name: str, fields: dict,
         'waggle_start': int(fields['waggle_start']),
         'waggle_end': int(fields['waggle_end']),
     }
+    if fields.get('source'):
+        run['source'] = str(fields['source'])
     data['added'].setdefault(video_name, []).append(run)
     return run
 

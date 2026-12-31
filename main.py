@@ -27,17 +27,9 @@ import torch.nn  as nn
 from src.utils.data_utils import fix_dataframe_with_video_lengths, load_config, save_preds_to_csv, balance_sample, cap_lab_samples_by_dance
 import datetime
 import wandb
-from src.utils.eval_utils import get_preds_gt, yolo_to_img_space, yolo_to_img_space_gt, get_eval_metrics, print_evaluation_results, get_wandb_log_dict
-from src.utils.postprocess import batch_postprocess_predictions
-from src.utils.dance_eval import (
-    compute_crop_origins,
-    deduplicate_gt_dances,
-    average_overlapping_predictions,
-    cross_window_cluster_predictions,
-    compute_dance_level_metrics,
-    compute_per_lab_dance_metrics,
-)
-import cv2
+from src.utils.eval_utils import get_wandb_log_dict
+from src.utils.dance_eval import require_scale
+from src.eval.evaluation import evaluate, load_labels, predict_crops, summary, window_scores
 from src.utils.vis_utils import reverse_transform_batch, save_frames
 import argparse
 from src.utils.model_utils import load_pretrained_model, EMA, build_param_groups
@@ -87,9 +79,8 @@ def main(args):
     # comes after the steps above so caps and exclusions only ever see real runs
     train_df = add_uniform_windows(train_df, data, train_videos, config, excluded)
 
-    n_unique_videos = data['video_name'].nunique()
     print(f"Using: {len(train_df)} train / {len(test_df)} test samples (from {full_data_size} total).")
-    print(f"Train videos: {len(train_videos)} | Test videos: {n_unique_videos - len(train_videos)}")
+    print(f"Train videos: {len(train_videos)} | Test videos: {test_df['video_name'].nunique()}")
 
     transforms = T.Compose([
         T.ToPILImage(),
@@ -172,6 +163,12 @@ def main(args):
     fade = config['data'].get('fade')
     if fade and config['loss'].get('type') != 'yolo':
         raise ValueError("data.fade only works with loss.type: yolo")
+    if fade and ('bee_fraction' in fade or 'radius_bees' in fade):
+        raise ValueError("data.fade: replace radius_bees and bee_fraction by radius_mm (0.5 bee lengths = 5.3 mm)")
+    if fade:
+        require_scale(train_df['video_name'].unique())
+    if config['eval'].get('dance_level', {}).get('enabled', True):  # stop now, not at the first evaluation
+        require_scale(test_df['video_name'].unique())
     if (fade or other_dancers) and config['augmentations']['temporal_jitter'] is True:
         raise ValueError("data.fade and data.mark_all_dancers do not work with augmentations.temporal_jitter")
 
@@ -260,6 +257,10 @@ def main(args):
         persistent_workers=(config['train']['num_workers'] > 0),
         pin_memory=True
     )
+
+    # the reviewed labels, as in ckpt_eval.py and the viewer (src/eval/evaluation.py)
+    labels = load_labels(config, test_df)
+    print('\n'.join([f'Validation: {len(test_df)} windows, {labels}', *labels.notes]))
 
     train_dataset.count_categories()
 
@@ -386,6 +387,11 @@ def main(args):
         # which already equals the 0-indexed index of the next epoch to run
         start_epoch = checkpoint['epoch']
         best_score = checkpoint['best_score']
+        if checkpoint.get('labels') != labels.id:
+            print(f"  best_score {best_score:.4f} was measured with other validation data, starting again. The old best.pth is kept as best_before_resume.pth")
+            best_score = float('inf') if monitor_metric == 'loss' else 0.0
+            if os.path.exists(os.path.join(ckpt_dir, 'best.pth')):
+                os.replace(os.path.join(ckpt_dir, 'best.pth'), os.path.join(ckpt_dir, 'best_before_resume.pth'))
         resume_wandb_id = checkpoint.get('wandb_run_id')   # continue the same wandb run
 
         if args.reset_scheduler:
@@ -413,11 +419,6 @@ def main(args):
         print(f"Resumed at epoch {start_epoch+1}, best_score so far: {best_score:.4f}")
     elif args.resume:
         print(f"Warning: checkpoint path '{args.resume}' not found, starting from scratch.")
-
-    # crop_origins/gt_dances/video_fps don't change across epochs (same test
-    # set every time) -- computed once on first use and cached, instead of
-    # redoing the cv2.VideoCapture file-opening for every eval epoch.
-    dance_level_cache = {}
 
     # init wandb for logging
     wandb.init(
@@ -451,91 +452,13 @@ def main(args):
         dance_metrics = None
 
         if compute_map:
-            # fetch gt and preds
-            test_preds_raw, test_gt_raw, test_all_starts, test_all_ends, test_all_video_names, _, test_all_original_res = get_preds_gt(model, test_loader, device)
-
-            # Transform yolo coordinates onto image domain for both gt and predicted values
-            test_gts = yolo_to_img_space_gt(test_gt_raw,
-                                            all_starts=test_all_starts,
-                                            all_ends=test_all_ends,
-                                            window_size = config['data']['window_size'],
-                                            original_size=(config['data']['width'],
-                                                           config['data']['height']))
-
-            test_preds  = yolo_to_img_space(test_preds_raw,
-                                            all_starts=test_all_starts,
-                                            all_ends=test_all_ends,
-                                            confidence_threshold=config['eval']['confidence_threshold'],
-                                            window_size = config['data']['window_size'],
-                                            original_size=(config['data']['width'],
-                                                           config['data']['height']),
-                                                           max_dets=config['eval']['max_dets'],
-                                                           peak_filter=config['eval'].get('peak_filter', False))
-
-            # Dance-level metrics: cluster detections across windows into full
-            # dance runs and compare against real dances, same pipeline as
-            # ckpt_eval.py. crop_origins/gt_dances/video_fps are cached after
-            # first computation since they don't change across epochs.
-            dl_cfg = config['eval']['dance_level']
+            windows = predict_crops(model, test_loader, config, device)
             dance_wandb_dict = {}
-            if dl_cfg.get('enabled', True):
-                if 'crop_origins' not in dance_level_cache:
-                    dance_level_cache['crop_origins'] = compute_crop_origins(
-                        test_df,
-                        crop_w=config['data']['width'],
-                        crop_h=config['data']['height'],
-                        all_original_res=test_all_original_res,
-                        cache=getattr(test_dataset, 'cache', None),
-                    )
-                    dance_level_cache['gt_dances'] = deduplicate_gt_dances(test_df)
-                    video_res = {}
-                    video_fps = {}
-                    for vn, res in zip(test_all_video_names, test_all_original_res):
-                        video_res[vn] = res
-                        if vn not in video_fps:
-                            vpath = os.path.join(config['data']['data_dir'], vn)
-                            cap = cv2.VideoCapture(vpath)
-                            video_fps[vn] = float(cap.get(cv2.CAP_PROP_FPS)) or 15.0
-                            cap.release()
-                    dance_level_cache['video_res'] = video_res
-                    dance_level_cache['video_fps'] = video_fps
-
-                crop_origins = dance_level_cache['crop_origins']
-                gt_dances = dance_level_cache['gt_dances']
-                video_res = dance_level_cache['video_res']
-                video_fps = dance_level_cache['video_fps']
-
-                if config['post_process'].get('average_overlapping', True):
-                    averaged_preds = average_overlapping_predictions(
-                        test_preds, crop_origins, test_all_video_names,
-                        window_ranges=list(zip(test_all_starts, test_all_ends)),
-                        video_fps=video_fps,
-                        max_temporal_gap_sec=config['post_process'].get('max_temporal_gap_sec', 1.0),
-                    )
-                else:                                      # no averaging: window detections go straight to the clustering
-                    averaged_preds = test_preds
-                predicted_runs = cross_window_cluster_predictions(
-                    averaged_preds, crop_origins, test_all_video_names, test_all_original_res,
-                    video_fps=video_fps,
-                    spatial_threshold=config['post_process']['spatial_threshold'],
-                    temporal_threshold_sec=config['post_process'].get('temporal_threshold_ms', 300) / 1000.0,
-                    confidence_threshold=config['post_process']['confidence_threshold'],
-                    min_samples=config['post_process'].get('min_samples', 1),
-                    mode=config['post_process'].get('mode', 'mean'),
-                    direction_threshold_deg=config['post_process'].get('direction_threshold_deg', 30.0),
-                    bee_size_multiplier=config['post_process'].get('bee_size_multiplier'),
-                    bee_table=config['post_process'].get('bee_table'),
-                    merge_fragments=config['post_process'].get('merge_fragments'),
-                    temporal_boundary=config['post_process'].get('temporal_boundary', 'mean'),
-                )
-                dance_metrics = compute_dance_level_metrics(
-                    predicted_runs, gt_dances, video_res,
-                    pos_thresholds=dl_cfg['pos_thresholds'],
-                    iou_threshold_range=tuple(dl_cfg['iou_thresholds']),
-                    angular_thresholds=dl_cfg['angular_thresholds'],
-                )
-                print(f"Epoch {epoch+1}/{config['train']['epochs']} | Dance mAP: {dance_metrics['comprehensive']['map']:.4f} "
-                      f"| Recall: {dance_metrics['coverage']['recall']:.4f} | Precision: {dance_metrics['coverage']['precision']:.4f}")
+            if config['eval']['dance_level'].get('enabled', True):
+                result = evaluate(windows, labels, config)
+                dance_metrics, lab_metrics = result['metrics'], result['per_lab']
+                lab_mean_map = float(np.mean([m['comprehensive']['map'] for m in lab_metrics.values()]))
+                print(f"Epoch {epoch+1}/{config['train']['epochs']} | {summary(result)}\n  lab average {lab_mean_map:.4f}")
                 dance_wandb_dict = {
                     'dance/map': dance_metrics['comprehensive']['map'],
                     'dance/mean_precision': dance_metrics['comprehensive']['mean_precision'],
@@ -545,50 +468,15 @@ def main(args):
                     'dance/coverage_precision': dance_metrics['coverage']['precision'],
                     'dance/temporal_iou': dance_metrics['temporal']['mean_iou'],
                     'dance/duration_accuracy': dance_metrics['temporal']['duration_accuracy'],
+                    'dance_lab/mean_map': lab_mean_map,  # counts every lab equally
                 }
-
-                # the same metric for each lab on its own, plus the average that counts every lab equally
-                lab_metrics = compute_per_lab_dance_metrics(
-                    predicted_runs, gt_dances, video_res,
-                    pos_thresholds=dl_cfg['pos_thresholds'],
-                    iou_threshold_range=tuple(dl_cfg['iou_thresholds']),
-                    angular_thresholds=dl_cfg['angular_thresholds'],
-                )
                 for lab, m in lab_metrics.items():
                     dance_wandb_dict[f'dance_lab/{lab}_map'] = m['comprehensive']['map']
                     dance_wandb_dict[f'dance_lab/{lab}_recall'] = m['coverage']['recall']
                     dance_wandb_dict[f'dance_lab/{lab}_precision'] = m['coverage']['precision']
-                lab_mean_map = sum(m['comprehensive']['map'] for m in lab_metrics.values()) / len(lab_metrics)
-                dance_wandb_dict['dance_lab/mean_map'] = lab_mean_map
-                print(f"Epoch {epoch+1}/{config['train']['epochs']} | Dance mAP per lab: "
-                      + " | ".join(f"{lab} {m['comprehensive']['map']:.4f}" for lab, m in lab_metrics.items())
-                      + f" | lab average {lab_mean_map:.4f}")
 
-            wl_cfg = config['eval']['window_level']
-            if wl_cfg.get('enabled', True):
-                # Post Process all predictions -- only needed for window-level
-                # metrics below, so skip the work entirely when disabled.
-                post_test_preds = batch_postprocess_predictions(test_preds,
-                                                                spatial_threshold=config['post_process']['spatial_threshold'],
-                                                                temporal_threshold=config['post_process']['temporal_threshold'],
-                                                                confidence_threshold=config['post_process']['confidence_threshold'],
-                                                                strategy=config['post_process']['strategy'],
-                                                                mode=config['post_process']['mode'],
-                                                                remove_outliers=False,
-                                                                min_samples=config['post_process'].get('min_samples', 1))
-
-                test_metrics = get_eval_metrics(test_preds, test_gts,
-                                                pos_thresholds=wl_cfg['pos_thresholds'],
-                                                iou_threshold_range=wl_cfg['iou_thresholds'],
-                                                angular_thresholds=wl_cfg['angular_thresholds'],
-                                                match_pairs=wl_cfg['match_pairs'])
-
-                post_test_metrics = get_eval_metrics(post_test_preds, test_gts,
-                                                pos_thresholds=wl_cfg['pos_thresholds'],
-                                                iou_threshold_range=wl_cfg['iou_thresholds'],
-                                                angular_thresholds=wl_cfg['angular_thresholds'],
-                                                match_pairs=wl_cfg['match_pairs'])
-
+            if config['eval']['window_level'].get('enabled', True):
+                test_metrics, post_test_metrics = window_scores(windows, config)
                 print(f"Epoch {epoch+1}/{config['train']['epochs']} | STD-mAP pre: {test_metrics['comprehensive']['map']:.4f} | post: {post_test_metrics['comprehensive']['map']:.4f}")
 
                 wandb.log({
@@ -651,6 +539,7 @@ def main(args):
                         'scaler_state_dict': scaler.state_dict(),
                         'ema_state_dict': ema.state_dict(),
                         'best_score': best_score,
+                        'labels': labels.id,  # the labels that best_score was measured with
                         'val_loss': val_loss,
                         'std_map': std_map_val,
                         'dance_map': dance_map_val,
@@ -669,6 +558,7 @@ def main(args):
                     'scaler_state_dict': scaler.state_dict(),
                     'ema_state_dict': ema.state_dict(),
                     'best_score': best_score,
+                    'labels': labels.id,  # the labels that best_score was measured with
                     'val_loss': val_loss,
                     'std_map': std_map_val,
                     'dance_map': dance_map_val,

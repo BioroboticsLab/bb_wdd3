@@ -2,7 +2,7 @@
 Crop cache: the 224x224 grayscale crop of every training / validation window, decoded once.
 
 Why: decoding the video is by far the slowest part of training. The crop of a window is fixed
-(its position comes from RandomState(seed=idx)), so it can be stored once. All random
+(VideoYoloDataset._crop_origin), so it can be stored once. All random
 augmentation still happens afterwards, on the cached crop.
 
 Memory safety (a past cache variant leaked a lot of RAM). This one is built so it cannot:

@@ -37,8 +37,8 @@ video ──► 16-frame windows, 224×224 crops
 Windows overlap, so the same waggle run is usually seen several times. Two post-processing stages
 turn per-window detections into dance-level predictions: `average_overlapping_predictions` merges
 detections of the same run seen in different windows, then `cross_window_cluster_predictions`
-clusters what remains — in normalised coordinates and seconds, so the result is invariant to
-resolution and frame rate. Both live in [`src/utils/dance_eval.py`](src/utils/dance_eval.py).
+clusters what remains — in millimetres on the comb and seconds, so the result is invariant to
+camera distance, resolution and frame rate. Both live in [`src/utils/dance_eval.py`](src/utils/dance_eval.py).
 
 The three prediction heads can run as plain 3D convolutions, as per-head temporal transformers, or
 with the temporal head cross-attending to the spatial head's features — the last being the current
@@ -53,29 +53,30 @@ number the repo produces.
 | | **Window level** | **Dance level** |
 |---|---|---|
 | Unit scored | one 16-frame window | one complete waggle run |
-| Position threshold | pixels (10–30) | fraction of frame width (0.02–0.10) |
+| Position threshold | pixels (10–30) | millimetres on the comb (10.6, 21.2, 31.8 = 1, 2, 3 bee lengths) |
 | Answers | "does the model fire in the right cell?" | "did we find the dance?" |
 | Config | `eval.window_level` | `eval.dance_level` |
 | Default | disabled | enabled |
 
 Window-level metrics measure the network in isolation. Dance-level metrics measure the network
 *plus* its post-processing, which is what an actual user of the system cares about — and what the
-paper reports. Both are computed by [`src/eval/ckpt_eval.py`](src/eval/ckpt_eval.py); either can be
-switched off in the config.
+paper reports. Both come from [`src/eval/evaluation.py`](src/eval/evaluation.py), see
+[Evaluation](#evaluation).
 
 ## Repository layout
 
 | Path | What lives there |
 |---|---|
 | `main.py` | Training loop — data loading, augmentation, EMA, AMP, W&B logging |
-| `main_temporal_cls.py` | Training loop for the per-frame temporal-classification variant (`src/models/model_temporal_cls.py`, with its own dataset and loss) |
 | `train.sh` | Wrapper around `main.py`: names the run, copies the config for reproducibility, tees the log |
 | `src/models/` | Model definitions. **`model.py` is the live one**; the other files are earlier variants kept for reference |
 | `src/loss/` | Multi-task loss (objectness, coordinates, direction, temporal) |
 | `src/data/` | Dataset, collator, and the comb-cell annotator |
-| `src/eval/ckpt_eval.py` | Full evaluation of a checkpoint at both levels |
+| `src/eval/evaluation.py` | From the model to the score: labels, inference, post-processing, metrics. Used by training, `ckpt_eval.py`, `tune.py` and the viewer |
+| `src/eval/ckpt_eval.py` | Scores a checkpoint, or saved predictions, on the command line |
+| `src/eval/tune.py` | Searches for better post-processing settings on saved predictions |
 | `src/utils/dance_eval.py` | Cross-window clustering and dance-level metrics |
-| `src/utils/eval_utils.py`, `eval_utils_fast.py` | Window-level metrics; `_fast` is the vectorised equivalent |
+| `src/utils/eval_utils.py`, `eval_utils_fast.py` | Decoding of the model output and window-level metrics |
 | `src/utils/postprocess.py` | Per-window clustering strategies |
 | `viewer/` | Browser dashboard — see [viewer/README.md](viewer/README.md) |
 | `scripts/` | Data ingestion chain (see **Get data**), plus diagnostics and one-off analyses — see [scripts/README.md](scripts/README.md) |
@@ -179,8 +180,7 @@ frame and see which one lands on a bee.
 
 **Lab prefix.** The pipeline (and training code -- `lab_source()` /
 `get_video_category()` in `src/utils/dance_eval.py` /
-`src/utils/video_utils.py`) identifies which lab a video came from, and
-therefore which bee-size calibration (`BEE_LENGTH_FRACTION`) to use, purely
+`src/utils/video_utils.py`) identifies which lab a video came from purely
 from its filename prefix: `0` = Berlin, `T` = Nieh/San Diego, `C` =
 Sharoni/Jerusalem. `DEST_PREFIX` prepends this to every video/annotation
 name the pipeline produces -- set it to the prefix matching whichever lab
@@ -315,9 +315,8 @@ count or dataset size changed). All hyperparameters (model architecture,
 loss weights, augmentation, post-processing) are set in
 `configs/config.yaml`.
 
-For the per-frame temporal classification variant (alternative temporal
-head, see architecture notes) use `main_temporal_cls.py` with the same
-arguments instead.
+The variant that classifies every frame as waggle or not (alternative temporal
+head) is switched on in the config with `model.temporal_head: frames`.
 
 Training logs to Weights & Biases (project set in `config.yaml`'s
 `logging.wandb_project`); checkpoints save to `./ckpt/<run_name>/`.
@@ -325,17 +324,46 @@ Training logs to Weights & Biases (project set in `config.yaml`'s
 ## Evaluation
 
 ```bash
-python -m src.eval.ckpt_eval --ckpt_path ckpt/clean_split_v1/best.pth
+python -m src.eval.ckpt_eval --config_path ckpt/<run>/config.yaml --ckpt_path ckpt/<run>/best.pth --save preds.pkl
+python -m src.eval.ckpt_eval --config_path ckpt/<run>/config.yaml --predictions preds.pkl    # score again, no GPU needed
 ```
 
-Reports dance mAP, precision/recall/F1, coverage (how many ground-truth dances were found at all),
-and mean spatial, temporal and directional error. Which levels run is controlled by
-`eval.window_level.enabled` and `eval.dance_level.enabled`.
+Reports dance mAP, precision, recall, the errors in position (mm), time and direction, all of it also per lab.
 
-The post-processing parameters that dance-level results depend on — clustering radius, temporal
-threshold, confidence cut, direction threshold, bee-size multiplier — all live under `post_process`
-in the config. They are tuned, not arbitrary; see [configs/README.md](configs/README.md) before
-changing them.
+**One evaluation for everything.** Training, this command, the tuning and the Evaluate page of the viewer all call
+[`src/eval/evaluation.py`](src/eval/evaluation.py), so the same checkpoint gets the same score everywhere. The validation set
+is defined in one place too, `split_dataframes` in [`src/data/dataframes.py`](src/data/dataframes.py): the validation loss,
+the scores and the filter `:val` of the viewer use the same videos. Do not put
+decoding, clustering or matching together anywhere else; a test fails if a file does.
+
+| What | Rule |
+|---|---|
+| **Validation set** | one copy per validation recording of the split: native frame rate, width closest to 1000 px. Without the recordings marked `drop_clip` in `configs/val_review_notes.csv`, e.g. the tunnel experiments. These and the other copies are used for nothing, also not for training |
+| **Labels** | annotation table + label edits of the viewer (`data/annotations/gt_overrides.json`) + `configs/val_review_notes.csv` |
+| **Runs that count** | labelled runs of which the model was shown at least 70 %. Crops are cut around the runs of the annotation table, so runs that were added later can lie outside of them. They count neither as missed nor as false |
+| **Runs deleted in the review** | their time stays in the score, so a prediction there counts as false. Runs marked `ignore_run` in the review notes count neither as missed nor as false |
+| **Settings** | only from the config, see [configs/README.md](configs/README.md) |
+
+Every result shows a short id of its labels. Two scores can only be compared if the id is the same.
+
+There are three views:
+
+| View | Windows that count |
+|---|---|
+| `crops` | 224 px crops around the runs of the annotation table. The model is told where to look |
+| `fullframe` | whole frames, only the windows that overlap a labelled run |
+| `labelled_span` | whole frames, all windows from the first to the last labelled run of a video. A detection without a label counts as an error, so this is only reliable for videos that were reviewed completely in that span |
+
+The label edits are not part of the repository. On a machine without the viewer's file, copy it there or set
+`data.label_edits` in the config. The evaluation stops if it is missing.
+
+To search for better post-processing settings on saved predictions:
+
+```bash
+python -m src.eval.tune --config_path <config> --predictions preds.pkl --view fullframe
+```
+
+It tunes on one half of the recordings and checks on the other. Nothing is written to the config.
 
 ## The viewer
 
@@ -350,13 +378,14 @@ post-processing. This is the fastest way to see what a checkpoint is actually do
 Full documentation, including remote access and keyboard shortcuts, in
 [viewer/README.md](viewer/README.md).
 
-## Bee-size calibration
+## Scale of the recordings
 
-Dance-level clustering can express its radius in bee lengths rather than pixels, which makes one
-tuned value transfer across recording setups with different camera distances. The per-lab bee
-length comes from measuring comb cells — a physical constant of roughly known size — in
-[`src/data/combcell_annotator/`](src/data/combcell_annotator/). Its output feeds
-`BEE_LENGTH_FRACTION` in `src/utils/dance_eval.py`.
+All distances (clustering radius, position limits of the dance-level score, fading radius of the
+training targets) are in millimetres on the comb, so one value works for every camera distance. The
+scale of each recording comes from its comb cells (5.3 mm centre to centre), measured by
+[`src/data/combcell_annotator/measure_cells.py`](src/data/combcell_annotator/) and stored in
+`output/cell_px.csv` there. **Measure new recordings before training or scoring on them**; both stop
+with a message when the scale of a video is unknown.
 
 ## Tests
 

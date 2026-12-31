@@ -19,14 +19,8 @@ data:
   mark_all_dancers: true  # training targets mark every annotated bee dancing in the crop
   same_video: ./data/annotations/nieh_same_video.csv  # Nieh names that show the same video: test names go to training, runs of the other names are marked too
   fade:  # empty cells near a dance are punished less (training only)
-    radius_bees: 0.5  # radius in bee lengths, scaled to each video copy and the zoom augmentation
+    radius_mm: 5.3  # half a bee length, scaled to each recording, video copy and the zoom augmentation
     max_cells: 3.0  # and never more than this many grid cells (at least 1)
-    bee_fraction:  # bee length / frame width: 2 comb cells, median over recordings (comb search 2026-12-05)
-      berlin: 0.02561       # 59 px at 2304
-      bristol: 0.02083      # 40 px at 1920
-      sharoni: 0.02941      # 36 px at 1224
-      nieh: 0.10104         # 97 px at 960, setups T1 to T8
-      nieh_t9_t14: 0.05625  # 54 px at 960, setups T9 to T14
   n_duration_bins: 3  # short/medium/long split used when capping lab_caps above
 augmentations:
   width: 224
@@ -123,7 +117,7 @@ post_process:
   mode: mean
   temporal_threshold: 8
   strategy: cluster_consolidate
-  bee_size_multiplier: 0.5
+  cluster_radius_mm: 5.3  # merge radius on the comb
 loss:
   type: yolo  # confidence = conf_gain * BCE over all cells / number of dance cells; lambda_obj and lambda_noobj are not used
   conf_gain: 0.5
@@ -170,15 +164,10 @@ eval:
     match_pairs: hungarian
   dance_level:
     enabled: true
-    pos_thresholds: # avg bee size across all video sources 0.0443
-    #- 0.03
-    #- 0.04
-    #- 0.06
-    #- 0.08
-    #- 0.1
-    - 0.045 # within one bee size away
-    - 0.090 # within two bee sizes away
-    - 0.135 # within three bee sizes away
+    pos_thresholds_mm:  # on the comb, scale measured in each recording
+    - 10.6  # one bee length
+    - 21.2
+    - 31.8
     iou_thresholds:
     - 0.3
     - 0.7

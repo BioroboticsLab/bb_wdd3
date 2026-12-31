@@ -55,7 +55,7 @@ import pandas as pd
 # DEST_PREFIX: pick a prefix per batch that (a) maps to the right lab in
 #   lab_source()/get_video_category() (src/utils/dance_eval.py,
 #   src/utils/video_utils.py: '0'->berlin, 'T'->nieh, 'C'->sharoni, else
-#   "other") for correct BEE_LENGTH_FRACTION calibration, and (b) doesn't
+#   "other") for the per-lab scores and lab_caps, and (b) doesn't
 #   collide with an existing naming convention. Unlike the existing 001-084
 #   videos (bare sequential numbers, no traceability to source), new
 #   batches keep the lab + batch tag + full original filename --

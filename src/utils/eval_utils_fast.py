@@ -23,6 +23,8 @@ def yolo_to_img_space_vectorized(
     confidence_threshold: float = 0.001,
     original_size: tuple = (960, 540),
     max_dets: int = 10,
+    peak_filter: bool = False,
+    cell: float = None,
 ) -> List[List[Dict]]:
     """Vectorized version of yolo_to_img_space.
 
@@ -30,19 +32,24 @@ def yolo_to_img_space_vectorized(
     bulk tensor operations.  Only the detections that survive the confidence
     threshold are touched in a Python loop (to build dicts).
 
-    Args / Returns: identical to the original ``yolo_to_img_space``.
+    Args / Returns: identical to the original ``yolo_to_img_space``, and the grid does not have to be square.
+    cell: size of a grid cell in pixels, for a picture that was padded (original_size is the size without the padding).
     """
     model_output = frames_to_offsets(model_output)
-    batch_size, grid_size, _, n_anchors, _ = model_output.shape
+    batch_size, grid_h, grid_w, n_anchors, _ = model_output.shape
     orig_w, orig_h = original_size
-    cell_width = orig_w / grid_size
-    cell_height = orig_h / grid_size
+    cell_width = cell or orig_w / grid_w
+    cell_height = cell or orig_h / grid_h
 
     # ── 1. Vectorised confidence filter ──────────────────────────────────
     # Detach + move to CPU once for the entire tensor
     data = model_output.detach().cpu()                    # (B, G, G, K, 7)
     all_confs = torch.sigmoid(data[..., 0])               # (B, G, G, K)
     mask = all_confs > confidence_threshold                # bool
+    if peak_filter:                                        # keep a cell only if none of its 8 neighbours scores higher
+        scores = data[..., 0].float().permute(0, 3, 1, 2)
+        peaks = scores == torch.nn.functional.max_pool2d(scores, 3, stride=1, padding=1)
+        mask &= peaks.permute(0, 2, 3, 1)
 
     # Indices of surviving cells: each is a 1-D tensor of length N_surviving
     b_idx, i_idx, j_idx, k_idx = torch.where(mask)

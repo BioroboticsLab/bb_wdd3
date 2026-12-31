@@ -2,6 +2,7 @@ import torch
 from torch.utils.data import Dataset
 import numpy as np
 from torchvision.transforms import ToTensor
+from src.data.dataset import VideoYoloDataset
 from src.data.video_loader import load_video_frames
 import os
 from src.utils.video_utils import get_video_category
@@ -167,19 +168,8 @@ class VideoYoloDatasetTemporalJitter(Dataset):
 
         crop_h, crop_w = self.height, self.width
 
-        # Deterministic random crop
-        rng = np.random.RandomState(seed=idx)
-        margin_x = int(crop_w * 0.2)
-        margin_y = int(crop_h * 0.2)
-        max_offset_x = (crop_w // 2) - margin_x
-        max_offset_y = (crop_h // 2) - margin_y
-        offset_x = rng.randint(-max_offset_x, max_offset_x + 1)
-        offset_y = rng.randint(-max_offset_y, max_offset_y + 1)
-
-        x_min_ideal = int(gt_x - crop_w / 2) + offset_x
-        y_min_ideal = int(gt_y - crop_h / 2) + offset_y
-        x_min = max(0, min(original_w - crop_w, x_min_ideal))
-        y_min = max(0, min(original_h - crop_h, y_min_ideal))
+        # the same place as without temporal jitter
+        x_min, y_min = VideoYoloDataset._crop_origin(self, idx, gt_x, gt_y, original_w, original_h)
         x_max = x_min + crop_w
         y_max = y_min + crop_h
 
@@ -278,6 +268,7 @@ class VideoYoloDatasetTemporalJitter(Dataset):
                 "start_frame": start_frame,
                 "end_frame": end_frame,
                 "res": (original_h, original_w),
+                "origin": (x_min, y_min),  # top left corner of the crop in the frame
                 "augmented": 1 if self.augment else 0,
                 "augmentation": aug_info if self.augment else None,
                 "original_coords": (row.get('x1', 0.0), row.get('y1', 0.0)),

@@ -13,6 +13,7 @@
   --green-ghost: rgba(34, 197, 94, 0.25);
   --amber: #f59e0b;
   --red: #ef4444;
+  --waggle: #facc15;  /* the bee waggles in the current frame, same as WAGGLE_COLOR */
   --scrollbar-bg: #1a1a3e;
   --scrollbar-thumb: #3a3a6a;
 }
@@ -40,7 +41,7 @@ body {
 /* Layout */
 #app { display: flex; flex-direction: column; height: 100vh; }
 header {
-  display: flex; align-items: center; gap: 16px;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px;
   padding: 10px 20px;
   background: var(--bg-secondary);
   border-bottom: 1px solid var(--border);
@@ -60,7 +61,7 @@ header h1 span { font-size: 18px; margin-right: 4px; }
 }
 #search-box:focus { border-color: var(--accent); }
 #search-box::placeholder { color: var(--text-muted); }
-.header-actions { display: flex; gap: 8px; margin-left: auto; }
+.header-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; }
 .btn {
   padding: 6px 14px; border-radius: 6px;
   border: 1px solid var(--border);
@@ -72,6 +73,7 @@ header h1 span { font-size: 18px; margin-right: 4px; }
 }
 .btn:hover { background: var(--bg-card); border-color: var(--accent); }
 .btn.active { background: var(--accent); border-color: var(--accent); color: #fff; }
+#btn-zoom { min-width: 80px; }  /* fits 15.9×: the header must not move while pinching */
 .btn-icon { padding: 6px 10px; font-size: 14px; }
 
 main { display: flex; flex: 1; overflow: hidden; }
@@ -108,7 +110,7 @@ main { display: flex; flex: 1; overflow: hidden; }
   background: var(--bg-tertiary);
   border-left-color: var(--accent);
 }
-.rec-item .name { font-weight: 500; }
+.rec-item .name { font-weight: 500; overflow-wrap: anywhere; }
 .rec-item .count {
   font-size: 11px; color: var(--text-muted);
   background: var(--bg-card); padding: 2px 7px;
@@ -185,7 +187,7 @@ main { display: flex; flex: 1; overflow: hidden; }
 
 /* Controls */
 #controls {
-  display: flex; align-items: center; gap: 12px;
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px;
   padding: 8px 16px;
   background: var(--bg-secondary);
   border-top: 1px solid var(--border);
@@ -1002,10 +1004,7 @@ kbd {
   background: var(--bg-tertiary);
   border-color: var(--accent);
 }
-.ann-item.active-frame {
-  border-color: var(--green);
-  background: rgba(34, 197, 94, 0.06);
-}
+.ann-item.active-frame { border-color: var(--waggle); }
 .ann-item .ann-dot {
   width: 8px; height: 8px; border-radius: 50%;
   flex-shrink: 0;
@@ -1019,7 +1018,7 @@ kbd {
   display: flex; gap: 4px;
   opacity: 0; transition: opacity 0.15s;
 }
-.ann-item:hover .ann-actions { opacity: 1; }
+.ann-item:hover .ann-actions, .ann-item.selected .ann-actions { opacity: 1; }
 .ann-action-btn {
   width: 22px; height: 22px;
   border-radius: 4px; border: 1px solid var(--border);
@@ -1031,7 +1030,14 @@ kbd {
   padding: 0;
 }
 .ann-action-btn:hover { border-color: var(--accent); color: var(--text-primary); }
+.ann-action-btn.accept:hover { border-color: var(--green); color: var(--green); }
 .ann-action-btn.delete:hover { border-color: var(--red); color: var(--red); }
+
+/* ── Predictions Tab ── */
+.rev-filter { font-size: 11px; color: var(--text-secondary); display: flex; align-items: center; gap: 4px; cursor: pointer; }
+.rev-gt { font-size: 10px; color: var(--green); }
+.rev-note { font-size: 11px; color: var(--text-muted); line-height: 1.5; margin-bottom: 8px; }
+.rev-note button { font: inherit; color: var(--accent); background: none; border: none; padding: 0; cursor: pointer; text-decoration: underline; }
 
 /* Editor form */
 .ann-editor {

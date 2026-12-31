@@ -377,12 +377,12 @@ kbd {
         <input type="range" id="rc-spatial" min="5" max="200" step="1" value="30">
       </div>
       <div class="rc-group">
-        <label>Temporal threshold (ms) <span class="rc-val" id="rc-temporal-val">300</span></label>
-        <input type="range" id="rc-temporal" min="50" max="5000" step="50" value="300">
+        <label><span id="rc-temporal-name">Temporal threshold (ms)</span> <span class="rc-val" id="rc-temporal-val">300</span></label>
+        <input type="range" id="rc-temporal" min="0" max="5000" step="1" value="300">
       </div>
       <div class="rc-group">
         <label>Confidence threshold <span class="rc-val" id="rc-conf-val">0.00</span></label>
-        <input type="range" id="rc-conf" min="0" max="1" step="0.01" value="0">
+        <input type="range" id="rc-conf" min="0" max="1" step="0.001" value="0">
       </div>
       <div class="rc-group">
         <label>Min Samples (DBSCAN) <span class="rc-val" id="rc-minsamp-val">1</span></label>
@@ -419,6 +419,8 @@ kbd {
 <script>
 // ─── State ──────────────────────────────────────────────────────────────────
 const videoName = decodeURIComponent(window.location.pathname.replace('/eval/video/', ''));
+const view = new URLSearchParams(location.search).get('view') || 'crops';
+document.querySelector('.back-link').href = `/eval?view=${view}`;
 let state = {
   currentFrame: 0,
   totalFrames: 0,
@@ -468,7 +470,7 @@ async function loadData() {
     // Parallel: video info + eval data
     const [infoResp, evalResp] = await Promise.all([
       fetch(`/api/video/${encodeURIComponent(videoName)}/info`),
-      fetch(`/api/eval/video/${encodeURIComponent(videoName)}`),
+      fetch(`/api/eval/video/${encodeURIComponent(videoName)}?view=${view}`),
     ]);
 
     if (!evalResp.ok) {
@@ -541,7 +543,7 @@ function buildKPIs(data) {
   const avgIoU = tpPairs.length > 0
     ? tpPairs.reduce((s, p) => s + p.metrics.temporal_iou, 0) / tpPairs.length : 0;
   const avgAngErr = tpPairs.length > 0
-    ? tpPairs.reduce((s, p) => s + p.metrics.angular_error, 0) / tpPairs.length : 0;
+    ? tpPairs.reduce((s, p) => s + p.metrics.error_deg, 0) / tpPairs.length : 0;
 
   const cards = [
     { label: 'TP', value: m.tp, cls: 'green', sub: `${fmtPct(recall)} recall` },
@@ -572,7 +574,7 @@ function buildMatchList() {
       ? `R${p.gt.waggle_run_id}`
       : p.type === 'FP' ? `FP` : `R${p.gt.waggle_run_id}`;
     const metricStr = p.metrics
-      ? `IoU ${fmt(p.metrics.temporal_iou, 2)} · ${fmt(p.metrics.angular_error, 0)}°`
+      ? `IoU ${fmt(p.metrics.temporal_iou, 2)} · ${fmt(p.metrics.error_deg, 0)}°`
       : p.type === 'FN' ? 'missed' : 'spurious';
 
     return `<div class="match-chip ${t}" data-idx="${i}" onclick="selectMatch(${i})">
@@ -599,9 +601,9 @@ function buildMatchDetails() {
     if (p.type === 'TP') {
       const m = p.metrics;
       body = `
-        <div class="metric-row"><span class="metric-label">Position Error</span><span class="metric-val">${fmt(m.position_error_px, 1)}px</span></div>
+        <div class="metric-row"><span class="metric-label">Position Error</span><span class="metric-val">${fmt(m.error_mm, 1)} mm</span></div>
         <div class="metric-row"><span class="metric-label">Temporal IoU</span><span class="metric-val">${fmt(m.temporal_iou, 3)}</span></div>
-        <div class="metric-row"><span class="metric-label">Angular Error</span><span class="metric-val">${fmt(m.angular_error, 1)}°</span></div>
+        <div class="metric-row"><span class="metric-label">Angular Error</span><span class="metric-val">${fmt(m.error_deg, 1)}°</span></div>
         <div class="metric-row"><span class="metric-label">Confidence</span><span class="metric-val">${fmt(p.pred.confidence, 3)}</span></div>
         <div class="metric-row"><span class="metric-label">GT Frames</span><span class="metric-val">${Math.round(p.gt.temporal_offsets[0])}–${Math.round(p.gt.temporal_offsets[1])}</span></div>
         <div class="metric-row"><span class="metric-label">Pred Frames</span><span class="metric-val">${Math.round(p.pred.temporal_offsets[0])}–${Math.round(p.pred.temporal_offsets[1])}</span></div>
@@ -644,6 +646,9 @@ function buildVideoInfo(info, data) {
     <span class="key">Duration</span><span class="val">${(info.total_frames / (info.fps || 15)).toFixed(1)}s</span>
     <span class="key">Eval Windows</span><span class="val">${data.n_windows}</span>
     <span class="key">Raw Preds</span><span class="val">${data.raw_preds.length.toLocaleString()}</span>
+    <span class="key">View</span><span class="val">${({crops: 'crops', fullframe: 'full frame, labelled runs', labelled_span: 'full frame, first to last label'})[data.view]}</span>
+    <span class="key">Match limits</span><span class="val">${data.limits[0]} mm, IoU ${data.limits[1]}, ${data.limits[2]}°</span>
+    <span class="key">Not counted</span><span class="val">${data.not_counted} runs</span>
   `;
 }
 
@@ -1083,9 +1088,25 @@ window.addEventListener('resize', () => {
   const el = $(id);
   if (!el) return;
   el.addEventListener('input', () => {
-    const val = id === 'rc-conf' ? parseFloat(el.value).toFixed(2) : el.value;
+    const val = id === 'rc-conf' ? parseFloat(el.value).toFixed(3) : el.value;
     $(`${id}-val`).textContent = val;
   });
+});
+
+// Start with the values of the config. The time slider sets the limit that the config uses: max_pause_ms or temporal_threshold_ms
+let timeKey = 'temporal_threshold_ms';
+fetch('/api/config/post_process').then(r => r.json()).then(blocks => {
+  const pc = blocks[{crops: 'post_process', fullframe: 'post_process_fullframe', labelled_span: 'post_process_fullvideo'}[view]];
+  if (pc.max_pause_ms != null) {
+    timeKey = 'max_pause_ms';
+    $('rc-temporal-name').textContent = 'Max pause (ms)';
+  }
+  for (const [id, key] of [['rc-spatial', 'spatial_threshold'], ['rc-temporal', timeKey], ['rc-conf', 'confidence_threshold'],
+                           ['rc-minsamp', 'min_samples'], ['rc-dirthresh', 'direction_threshold_deg']]) {
+    if (pc[key] == null) continue;
+    $(id).value = pc[key];
+    $(`${id}-val`).textContent = pc[key];
+  }
 });
 
 async function doRecluster() {
@@ -1096,8 +1117,9 @@ async function doRecluster() {
   status.style.color = 'var(--amber)';
 
   const params = new URLSearchParams({
+    view,
     spatial_threshold: $('rc-spatial').value,
-    temporal_threshold_ms: $('rc-temporal').value,
+    [timeKey]: $('rc-temporal').value,
     confidence_threshold: $('rc-conf').value,
     min_samples: $('rc-minsamp').value,
     direction_threshold_deg: $('rc-dirthresh').value,

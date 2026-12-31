@@ -45,6 +45,17 @@ class TestGTOverrides:
         assert len(reloaded['added']['test_video.mp4']) == 1
         assert reloaded['added']['test_video.mp4'][0]['run_id'] == 99
 
+    def test_accepted_prediction_keeps_its_source(self):
+        """source is stored if given, and stays through a modification."""
+        from viewer.gt_overrides import load_overrides, add_annotation, merge_annotations, modify_annotation
+        data = load_overrides(self.sidecar_path)
+        fields = {'x': 1, 'y': 2, 'dir_x': 1, 'dir_y': 0, 'waggle_start': 5, 'waggle_end': 9}
+        add_annotation(data, 'v.mp4', dict(fields, source='prediction best.pth'), next_run_id=1)
+        assert 'source' not in add_annotation(data, 'v.mp4', fields, next_run_id=2)
+        modify_annotation(data, 'v.mp4', 1, {'waggle_end': 10})
+        run = merge_annotations([], data, 'v.mp4')[0]
+        assert run['source'] == 'prediction best.pth' and run['waggle_end'] == 10
+
     def test_add_annotation(self):
         """Adding annotation creates entry in 'added' section."""
         from viewer.gt_overrides import load_overrides, add_annotation
