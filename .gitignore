@@ -64,3 +64,4 @@ external/
 
 # Slurm scripts and logs
 sbatch/
+slurm-*.out
