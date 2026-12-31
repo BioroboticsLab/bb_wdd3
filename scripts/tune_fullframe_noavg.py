@@ -139,7 +139,7 @@ for tune, check in (('A', 'B'), ('B', 'A')) + ((('all', 'all'),) if args.fit_all
                          check_now={k: round(v, 4) for k, v in score(cluster(cur), half[check]).items()},
                          check_old={k: round(v, 4) for k, v in score(cluster(settings(old_pp)), half[check]).items()})
     print(f'\ntuned on {tune}, checked on {check}: {results[tune]}', flush=True)
-    study.trials_dataframe().to_csv(f'sbatch/prf/fullframe_noavg_tune_{tune}_{args.avg}{"_whole" if args.whole_video else ""}.csv', index=False)
+    study.trials_dataframe().to_csv(f'sbatch/prf/fullframe_noavg_tune_{tune}_{args.avg}{"_whole" if args.whole_video else ""}{"_" + "_".join(args.labs) if args.labs else ""}.csv', index=False)
     for lab in labs:
         sub = [v for v in half[check] if lab_source(v) == lab]
         if sub:
