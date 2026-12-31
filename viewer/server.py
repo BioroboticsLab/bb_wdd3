@@ -311,7 +311,7 @@ from viewer.gt_overrides import (
     modify_annotation as _gt_modify, delete_annotation as _gt_delete,
     merge_annotations as _gt_merge, get_next_run_id as _gt_next_id,
 )
-GT_OVERRIDES_PATH = os.path.join(
+GT_OVERRIDES_PATH = os.environ.get('GT_OVERRIDES_FILE') or os.path.join(   # GT_OVERRIDES_FILE: write the edits to another file (e.g. a new annotation batch)
     os.path.dirname(os.path.abspath(__file__)), '..', 'data', 'annotations',
     'gt_overrides.json'
 )
